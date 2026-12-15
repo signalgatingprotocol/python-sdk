@@ -243,7 +243,8 @@ Also included:
   policies, first-match-wins rules, versioning, and would-allow/would-deny
   decision labels. A `require_approval` rule invokes `engine.approver` even
   below the auto-approve ceiling; without a callback, the call stays blocked.
-  Dry-run labels do not guarantee non-enforcing delivery.
+  With `dry_run=True`, `as_gate()` is shadow mode: it audits what it would
+  decide and admits every call.
 - **Agent Skills compatibility** (`signal_gating.skills`): export SGP
   tool surfaces as skills, load installed skills with risk
   classification. Includes the `sgp-control` skill text.

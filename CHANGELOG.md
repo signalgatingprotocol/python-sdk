@@ -6,6 +6,15 @@ documented stable core may still change during the `0.x` series.
 
 ## Unreleased
 
+### Fixed
+
+- Dry-run `PolicyEngine.as_gate()` is now shadow mode. It audits
+  `would_allow`, `would_deny` and `require_approval` decisions and admits every
+  call. Previously a dry run blocked every call it would deny, so measuring a
+  policy against live traffic enforced it.
+
+### Added
+
 - Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
 
 ## 0.1.0 - release candidate
