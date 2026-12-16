@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from inspect import isawaitable
 from typing import Any
 
@@ -23,6 +24,19 @@ from signal_gating.signal import Signal
 GateFn = Callable[[Signal], Signal | None | Awaitable[Signal | None]]
 GateFactory = Callable[[], "Gate"]
 _EXECUTION_ATTRIBUTES = frozenset({"_fn", "_factory"})
+
+# Set by a serial caller (an agent's run loop) while a signal is in its gates.
+# A gate that is about to wait for later signals calls it, so the caller can
+# move on to the next signal instead of blocking behind the wait.
+_release_caller: ContextVar[Callable[[], None] | None] = ContextVar(
+    "signal_gating_release_caller", default=None
+)
+
+
+def _release() -> None:
+    release = _release_caller.get()
+    if release is not None:
+        release()
 
 
 def _with_factory(gate: Gate, factory: GateFactory) -> Gate:
@@ -766,6 +780,9 @@ class Gate:
         during the wait, the timer resets. Only the last signal in a burst
         passes through. Essential for noisy signal sources.
 
+        In an agent's gates, the wait releases the agent's loop, so signals
+        already queued behind it reach the gate and the burst coalesces.
+
             gate = Gate.debounce(0.5)  # Wait 500ms of silence before passing
         """
         if seconds < 0:
@@ -779,7 +796,9 @@ class Gate:
                 state["last_signal"] = signal
                 state["last_time"] = now
 
-            # Wait for quiet period
+            # Let a serial caller deliver the rest of the burst while we wait;
+            # otherwise every queued signal would wait its turn and pass.
+            _release()
             await asyncio.sleep(seconds)
 
             async with lock:

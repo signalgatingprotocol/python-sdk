@@ -1,0 +1,111 @@
+"""An agent's debounce gate coalesces bursts that are already queued."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+from signal_gating import Agent, Gate, Signal
+
+
+def debounced_agent(seconds: float) -> tuple[Agent, list[int]]:
+    agent = Agent("debounced", gates=[Gate.debounce(seconds)])
+    seen: list[int] = []
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        seen.append(signal.priority)
+
+    return agent, seen
+
+
+async def test_queued_burst_dispatches_only_the_last_signal() -> None:
+    agent, seen = debounced_agent(0.05)
+    for priority in range(1, 11):
+        await agent.inbox.send(Signal(priority=priority))
+
+    started = time.monotonic()
+    await agent.start()
+    while not seen:
+        await asyncio.sleep(0.005)
+    elapsed = time.monotonic() - started
+    await agent.stop()
+
+    assert seen == [10]
+    assert elapsed < 0.25
+    assert agent.stats["rejected"] == 9
+    assert agent.dead_letters.count == 9
+
+
+async def test_bursts_separated_by_quiet_each_dispatch_once() -> None:
+    agent, seen = debounced_agent(0.03)
+    await agent.start()
+    for burst in (range(1, 6), range(6, 11)):
+        for priority in burst:
+            await agent.inbox.send(Signal(priority=priority))
+        await asyncio.sleep(0.15)
+    await agent.stop()
+
+    assert seen == [5, 10]
+
+
+async def test_agent_is_busy_while_a_debounced_signal_waits() -> None:
+    agent, seen = debounced_agent(0.1)
+    await agent.start()
+    await agent.inbox.send(Signal(priority=1))
+    await asyncio.sleep(0.02)
+
+    assert agent.busy
+    assert seen == []
+
+    await asyncio.sleep(0.15)
+    assert not agent.busy
+    assert seen == [1]
+    await agent.stop()
+
+
+async def test_stop_delivers_the_waiting_signal() -> None:
+    agent, seen = debounced_agent(0.05)
+    await agent.start()
+    for priority in range(1, 4):
+        await agent.inbox.send(Signal(priority=priority))
+    await asyncio.sleep(0)
+    await agent.stop()
+
+    assert seen == [3]
+
+
+async def test_gates_before_debounce_still_run_in_arrival_order() -> None:
+    order: list[int] = []
+    agent = Agent(
+        "ordered",
+        gates=[Gate.tap(lambda s: order.append(s.priority)), Gate.debounce(0.03)],
+    )
+    await agent.start()
+    for priority in range(1, 6):
+        await agent.inbox.send(Signal(priority=priority))
+    await asyncio.sleep(0.1)
+    await agent.stop()
+
+    assert order == [1, 2, 3, 4, 5]
+
+
+async def test_a_handler_waiting_on_a_debounce_does_not_release_the_loop() -> None:
+    downstream = Gate.debounce(0.05)
+    agent = Agent("upstream", gates=[Gate(lambda s: s)])
+    seen: list[int] = []
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        await downstream.process(signal)
+        seen.append(signal.priority)
+
+    await agent.start()
+    await agent.inbox.send(Signal(priority=1))
+    await agent.inbox.send(Signal(priority=2))
+    await asyncio.sleep(0.02)
+
+    assert not agent._released
+    await asyncio.sleep(0.2)
+    await agent.stop()
+    assert seen == [1, 2]
