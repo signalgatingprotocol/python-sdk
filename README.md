@@ -12,6 +12,47 @@ with noise, stale state crowds out current state, and one bad output cascades
 downstream. SGP puts a typed, testable routing layer between the agents that
 produce events and the agents that consume them.
 
+## See it in one command
+
+Nothing to install. [uv](https://docs.astral.sh/uv/) fetches the SDK and runs
+the demo in a throwaway environment:
+
+```bash
+uvx --from git+https://github.com/signalgatingprotocol/python-sdk signal-gating-demo
+```
+
+```text
+12 alerts -> incident-triage, gates: by_priority(7) >> deduplicate(60s)
+drop  p2  checkout  informational-0  priority_filter
+drop  p2  checkout  informational-1  priority_filter
+drop  p2  checkout  informational-2  priority_filter
+drop  p2  checkout  informational-3  priority_filter
+drop  p2  checkout  informational-4  priority_filter
+drop  p2  checkout  informational-5  priority_filter
+admit p9  checkout  payments-down
+admit p9  identity  login-errors
+admit p9  orders    queue-stalled
+drop  p9  checkout  payments-down    dedup
+drop  p9  identity  login-errors     dedup
+drop  p9  orders    queue-stalled    dedup
+
+signals_in=12
+signals_admitted=3
+handler_load_reduction=75.0%
+priority_drops=6
+duplicate_drops=3
+critical_incidents_preserved=3/3
+result=PASS
+```
+
+Twelve alerts hit an incident-triage agent through two real gates. Three reach
+it. Every other line names the gate that stopped the alert, read back from the
+SDK's own trace. `PASS` requires every count to match, and the command exits
+non-zero otherwise. This is a behavioral proof on a fixed fixture, not a
+throughput, token, latency or cost benchmark.
+
+## Four primitives
+
 | Primitive | What it does |
 | --- | --- |
 | **Signal** | Typed, immutable event with priority, lineage and metadata. |
@@ -76,29 +117,6 @@ priority_filter rejected
 The low-priority task never reaches the worker, and the trace says which gate
 stopped it. A clean `async with mesh` exit waits for queued and in-flight work.
 
-## Proof you can run
-
-```bash
-signal-gating-demo
-```
-
-```text
-signals_in=12
-signals_admitted=3
-handler_load_reduction=75.0%
-priority_drops=6
-duplicate_drops=3
-critical_incidents_preserved=3/3
-result=PASS
-```
-
-Twelve alerts (six low-priority, three critical incidents, each sent twice) go
-through real `by_priority` and `deduplicate` gates. Every count comes from the
-SDK's own trace. `PASS` requires every expected number to match.
-
-This is a behavioral proof on a fixed fixture. It is not a throughput, token,
-latency or cost benchmark.
-
 ## What's in the package
 
 | Module | Status | Guide |
@@ -128,8 +146,9 @@ Production integrations should import from `signal_gating.core`.
 
 ```bash
 python -m pip install -e ".[dev]" build twine
-make check     # ruff, strict mypy, pytest
-make smoke     # build, install the wheel, run both installed demos
+python -m pytest   # inner loop: skips the 8 slow executive-kernel runs
+make check         # ruff, strict mypy, every test including the slow ones
+make smoke         # build, install the wheel, run both installed demos
 ```
 
 CI runs the same targets on Python 3.10 through 3.14.

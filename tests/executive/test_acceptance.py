@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from signal_gating.executive import (
     ActionRecord,
     ArtifactRef,
@@ -22,6 +24,7 @@ from signal_gating.executive.reducers import rebuild
 from signal_gating.executive.store import Store
 
 
+@pytest.mark.slow
 async def test_nine_step_release_and_measured_receipts(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "openai", None)
     commit = Store.commit
@@ -185,6 +188,7 @@ async def test_nine_step_release_and_measured_receipts(tmp_path, monkeypatch):
         )
 
 
+@pytest.mark.slow
 def test_cli_demo_runs_outside_checkout(tmp_path):
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).parents[2] / "src"))
     result = subprocess.run(
