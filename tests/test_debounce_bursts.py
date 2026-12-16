@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from signal_gating import Agent, Gate, Signal
 
 
@@ -126,3 +128,92 @@ async def test_a_debounced_handler_can_stop_its_own_agent() -> None:
     await asyncio.wait_for(stopped.wait(), timeout=2)
     await asyncio.sleep(0.05)
     assert not agent.busy
+
+
+async def test_a_newer_signal_drops_the_waiting_one_at_once() -> None:
+    agent, seen = debounced_agent(0.2)
+    await agent.start()
+    for priority in range(1, 101):
+        await agent.inbox.send(Signal(priority=priority % 10))
+    await asyncio.sleep(0.05)
+
+    assert agent.stats["rejected"] == 99
+    assert len(agent._released) == 1
+    await agent.stop()
+    assert len(seen) == 1
+
+
+async def test_a_gate_failure_after_debounce_restarts_the_agent() -> None:
+    calls = 0
+
+    def fail_once(signal: Signal) -> Signal:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("gate failed")
+        return signal
+
+    agent = Agent("flaky", gates=[Gate.debounce(0.01), Gate(fail_once)], restart_delay=0.01)
+    seen: list[int] = []
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        seen.append(signal.priority)
+
+    await agent.start()
+    await agent.inbox.send(Signal(priority=1))
+    await asyncio.sleep(0.1)
+    assert agent.health()["restarts"] == 1  # With no further signal to wake it.
+
+    await agent.inbox.send(Signal(priority=2))
+    await asyncio.sleep(0.1)
+    assert seen == [2]
+    await agent.stop()
+
+
+async def test_a_gate_that_always_fails_after_debounce_makes_the_agent_unhealthy() -> None:
+    def fail(signal: Signal) -> Signal:
+        raise RuntimeError("gate failed")
+
+    agent = Agent(
+        "broken", gates=[Gate.debounce(0.01), Gate(fail)], max_restarts=1, restart_delay=0.01
+    )
+    await agent.start()
+    for _ in range(2):
+        await agent.inbox.send(Signal())
+        await asyncio.sleep(0.1)
+
+    assert not agent.healthy
+    await agent.stop()
+
+
+@pytest.mark.parametrize("ticks", range(6))
+async def test_the_newest_signal_wins_when_a_burst_arrives_as_a_gate_fails(ticks: int) -> None:
+    bursts: list[asyncio.Task[None]] = []
+
+    async def burst() -> None:
+        for _ in range(ticks):  # Land the burst at each step of the restart.
+            await asyncio.sleep(0)
+        for priority in (2, 3, 4):
+            await agent.inbox.send(Signal(priority=priority))
+
+    def fail_once(signal: Signal) -> Signal:
+        if not bursts:
+            bursts.append(asyncio.create_task(burst()))
+            raise RuntimeError("gate failed")
+        return signal
+
+    agent = Agent("flaky", gates=[Gate.debounce(0.02), Gate(fail_once)], restart_delay=0.01)
+    seen: list[int] = []
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        seen.append(signal.priority)
+
+    await agent.start()
+    await agent.inbox.send(Signal(priority=1))
+    await asyncio.sleep(0.15)
+    await agent.stop()
+
+    assert seen == [4]
+    assert agent.stats["rejected"] == 2

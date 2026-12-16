@@ -787,26 +787,23 @@ class Gate:
         """
         if seconds < 0:
             raise ValueError("seconds must be >= 0")
-        state: dict[str, Any] = {"last_signal": None, "last_time": 0.0}
-        lock = asyncio.Lock()
+        waiting: asyncio.Future[None] | None = None
 
         async def fn(signal: Signal) -> Signal | None:
-            async with lock:
-                now = time.monotonic()
-                state["last_signal"] = signal
-                state["last_time"] = now
+            nonlocal waiting
+            if waiting is not None and not waiting.done():
+                waiting.set_result(None)  # Drop the older signal now.
+            superseded = waiting = asyncio.get_running_loop().create_future()
 
             # Let a serial caller deliver the rest of the burst while we wait;
             # otherwise every queued signal would wait its turn and pass.
             _release()
-            await asyncio.sleep(seconds)
-
-            async with lock:
-                # Only pass if no newer signal arrived
-                if state["last_time"] <= now:
-                    result: Signal | None = state["last_signal"]
-                    return result
-                return None
+            try:
+                await asyncio.wait({superseded}, timeout=seconds)
+            finally:
+                if waiting is superseded:
+                    waiting = None
+            return None if superseded.done() else signal
 
         return _with_factory(
             cls(fn, name=name),

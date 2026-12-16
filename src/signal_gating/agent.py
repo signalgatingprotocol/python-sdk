@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
 from signal_gating.channel import Channel, PriorityChannel
-from signal_gating.errors import AgentError
+from signal_gating.errors import AgentError, ChannelClosed
 from signal_gating.gate import Gate, _release_caller
 from signal_gating.security.risk import RiskLevel
 from signal_gating.signal import Signal
@@ -349,6 +349,8 @@ class Agent:
         # Signals whose gates released the loop and are still settling
         # (see Gate.debounce). Handlers still run one at a time.
         self._released: set[asyncio.Task[None]] = set()
+        self._release_failure: asyncio.Future[BaseException] | None = None
+        self._receiving: asyncio.Future[Signal] | None = None
         self._dispatch_lock = asyncio.Lock()
         self._processed_count = 0
         self._rejected_count = 0
@@ -402,7 +404,8 @@ class Agent:
         """True while a signal is mid-processing (popped from the inbox but
         not yet fully handled). Used by drain logic: an empty inbox does not
         mean the agent is idle."""
-        return self._processing or bool(self._released)
+        received = self._receiving is not None and self._receiving.done()
+        return self._processing or received or bool(self._released)
 
     @property
     def healthy(self) -> bool:
@@ -791,18 +794,58 @@ class Agent:
         if task.cancelled():
             return
         error = task.exception()
-        if error is not None:
-            self._error_count += 1
+        if error is None:
+            return
+        if self._release_failure is not None and not self._release_failure.done():
+            self._release_failure.set_result(error)
+        else:
             logger.error(
                 "Agent '%s' gate failed after releasing the loop: %s",
                 self.name, error, exc_info=error,
             )
 
+    async def _receive(self, failure: asyncio.Future[BaseException]) -> Signal:
+        """Receive the next signal, or raise the gate error of a released one.
+
+        A failed gate restarts the agent whether or not it released the loop,
+        so the error has to interrupt an idle inbox too. The interrupted receive
+        carries over to the next run: cancelling it would requeue its signal
+        behind newer ones.
+        """
+        if failure.done():
+            raise failure.result()
+        if self._receiving is None:
+            if not self._released:
+                return await self.inbox.receive()
+            queued = self.inbox.try_receive()
+            if queued is not None:
+                return queued
+            self._receiving = asyncio.ensure_future(self.inbox.receive())
+            # The inbox may close while a failed agent is not listening.
+            self._receiving.add_done_callback(lambda t: t.cancelled() or t.exception())
+        receiving = self._receiving
+        waits: set[asyncio.Future[Any]] = {receiving, failure}
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            receiving.cancel()
+            self._receiving = None
+            raise
+        if failure.done():
+            raise failure.result()
+        self._receiving = None
+        return receiving.result()
+
     async def _run_loop(self) -> None:
         """Main processing loop."""
         self._running = True
+        failure = self._release_failure = asyncio.get_running_loop().create_future()
         try:
-            async for signal in self.inbox:
+            while True:
+                try:
+                    signal = await self._receive(failure)
+                except ChannelClosed:
+                    break
                 # The signal is out of the inbox but not yet handled; flag it
                 # so drain logic doesn't mistake an empty inbox for idleness.
                 self._processing = True
@@ -830,6 +873,8 @@ class Agent:
             # recurses when a released handler is itself awaiting stop().
             if self._released:
                 await asyncio.wait(self._released)
+            if failure.done():
+                raise failure.result()
         except asyncio.CancelledError:
             for task in tuple(self._released):
                 task.cancel()
@@ -863,6 +908,7 @@ class Agent:
         self._restart_count = 0
         if self.inbox.closed:
             self.inbox = self._make_inbox()
+            self._receiving = None
         self._starting = True
         try:
             for hook in self._on_start_hooks:
@@ -941,6 +987,7 @@ class Agent:
                 # Loop raised; we still consider the agent stopped.
                 pass
             self._task = None
+            self._receiving = None
         for hook in self._on_stop_hooks:
             try:
                 result = hook()
