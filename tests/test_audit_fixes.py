@@ -279,7 +279,7 @@ async def test_shutdown_releases_in_flight_task():
 
     @worker.on(TaskAssigned)
     async def work(signal: TaskAssigned, ctx: AgentContext):
-        await asyncio.sleep(5.0)  # still running when shutdown's timeout fires
+        await asyncio.sleep(1.0)  # still running when shutdown's timeout fires
         await ctx.reply(TaskResult(task_id=signal.task_id, result={}))
 
     mesh = Mesh([worker])
