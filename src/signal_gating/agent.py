@@ -826,8 +826,10 @@ class Agent:
                 finally:
                     self._processing = False
             # Inbox closed: let released signals finish before the loop exits.
+            # wait(), not gather(): cancelling a gather cancels its children, which
+            # recurses when a released handler is itself awaiting stop().
             if self._released:
-                await asyncio.gather(*self._released, return_exceptions=True)
+                await asyncio.wait(self._released)
         except asyncio.CancelledError:
             for task in tuple(self._released):
                 task.cancel()

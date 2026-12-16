@@ -109,3 +109,20 @@ async def test_a_handler_waiting_on_a_debounce_does_not_release_the_loop() -> No
     await asyncio.sleep(0.2)
     await agent.stop()
     assert seen == [1, 2]
+
+
+async def test_a_debounced_handler_can_stop_its_own_agent() -> None:
+    agent = Agent("self-stopping", gates=[Gate.debounce(0.02)])
+    stopped = asyncio.Event()
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        await agent.stop(timeout=0.05)
+        stopped.set()
+
+    await agent.start()
+    await agent.inbox.send(Signal())
+
+    await asyncio.wait_for(stopped.wait(), timeout=2)
+    await asyncio.sleep(0.05)
+    assert not agent.busy
