@@ -21,6 +21,14 @@ documented stable core may still change during the `0.x` series.
   example and checks its shown output.
 - README install commands pin the current `main` commit instead of a
   pull-request branch commit.
+- `signal-gating-demo` prints one line per alert before the metrics: admitted
+  or dropped, and the gate that dropped it, read back from the trace. The
+  README opens with a one-command `uvx` run of it. The metric lines and the
+  exit code are unchanged.
+- Plain `pytest` skips the eight slow executive-kernel evaluation and
+  acceptance runs (about five minutes of the suite); `make check` and CI still
+  run every test. Five core tests waited out 5 to 10 second handler sleeps on
+  mesh exit; their sleeps are now 1 second with the same assertions.
 
 ### Added
 

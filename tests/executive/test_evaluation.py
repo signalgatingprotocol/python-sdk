@@ -25,6 +25,7 @@ def cases():
     return load_cases(EXAMPLES / "cases.jsonl")
 
 
+@pytest.mark.slow
 async def test_equal_configuration_isolation_fresh_workers_and_real_receipts():
     workers = []
 
@@ -107,6 +108,7 @@ def test_frozen_split_and_protocol():
     assert protocol.arms == ARMS
 
 
+@pytest.mark.slow
 async def test_pairing_uncertainty_and_synthetic_claim_guard():
     reports = [
         await evaluate_cases(cases()[:1], arm=arm, trials=3, worker_factory=FixtureWorker)
@@ -153,6 +155,7 @@ def test_report_roundtrip_preserves_unknown():
     assert EvaluationReport.model_validate(json.loads(report.model_dump_json())) == report
 
 
+@pytest.mark.slow
 async def test_actual_categories_and_observed_context_selection():
     from signal_gating.executive.records import ArtifactRef, ContextPacket
     from signal_gating.executive.store import Store
@@ -199,6 +202,7 @@ async def test_actual_categories_and_observed_context_selection():
     assert selected == [True, False]
 
 
+@pytest.mark.slow
 async def test_notebook_compaction_rule_plan_dedup_and_fifo_are_real():
     from signal_gating.executive.evaluation import NOTE_TYPE, PLAN_TYPE
     from signal_gating.executive.records import ArtifactRef, ContextPacket
@@ -542,6 +546,7 @@ def test_large_integer_paired_difference_and_uncertainty(paired_report_inputs):
             assert difference["interval_95"] == [1, 1]
 
 
+@pytest.mark.slow
 async def test_intermittent_factory_failure_does_not_change_actual_configuration_identity():
     healthy = await evaluate_cases(cases()[:1], arm="notes", trials=2, worker_factory=FixtureWorker)
     calls = 0
