@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from inspect import isawaitable
 from typing import Any
 
@@ -23,6 +24,19 @@ from signal_gating.signal import Signal
 GateFn = Callable[[Signal], Signal | None | Awaitable[Signal | None]]
 GateFactory = Callable[[], "Gate"]
 _EXECUTION_ATTRIBUTES = frozenset({"_fn", "_factory"})
+
+# Set by a serial caller (an agent's run loop) while a signal is in its gates.
+# A gate that is about to wait for later signals calls it, so the caller can
+# move on to the next signal instead of blocking behind the wait.
+_release_caller: ContextVar[Callable[[], None] | None] = ContextVar(
+    "signal_gating_release_caller", default=None
+)
+
+
+def _release() -> None:
+    release = _release_caller.get()
+    if release is not None:
+        release()
 
 
 def _with_factory(gate: Gate, factory: GateFactory) -> Gate:
@@ -766,28 +780,30 @@ class Gate:
         during the wait, the timer resets. Only the last signal in a burst
         passes through. Essential for noisy signal sources.
 
+        In an agent's gates, the wait releases the agent's loop, so signals
+        already queued behind it reach the gate and the burst coalesces.
+
             gate = Gate.debounce(0.5)  # Wait 500ms of silence before passing
         """
         if seconds < 0:
             raise ValueError("seconds must be >= 0")
-        state: dict[str, Any] = {"last_signal": None, "last_time": 0.0}
-        lock = asyncio.Lock()
+        waiting: asyncio.Future[None] | None = None
 
         async def fn(signal: Signal) -> Signal | None:
-            async with lock:
-                now = time.monotonic()
-                state["last_signal"] = signal
-                state["last_time"] = now
+            nonlocal waiting
+            if waiting is not None and not waiting.done():
+                waiting.set_result(None)  # Drop the older signal now.
+            superseded = waiting = asyncio.get_running_loop().create_future()
 
-            # Wait for quiet period
-            await asyncio.sleep(seconds)
-
-            async with lock:
-                # Only pass if no newer signal arrived
-                if state["last_time"] <= now:
-                    result: Signal | None = state["last_signal"]
-                    return result
-                return None
+            # Let a serial caller deliver the rest of the burst while we wait;
+            # otherwise every queued signal would wait its turn and pass.
+            _release()
+            try:
+                await asyncio.wait({superseded}, timeout=seconds)
+            finally:
+                if waiting is superseded:
+                    waiting = None
+            return None if superseded.done() else signal
 
         return _with_factory(
             cls(fn, name=name),

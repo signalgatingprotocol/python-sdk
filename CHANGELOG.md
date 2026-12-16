@@ -8,6 +8,13 @@ documented stable core may still change during the `0.x` series.
 
 ### Fixed
 
+- `Gate.debounce` now coalesces bursts inside an agent. The agent ran inbound
+  gates one signal at a time, so each queued signal waited out the quiet
+  period alone and passed: a burst of ten dispatched ten times. The gate now
+  releases the agent's loop while it waits, and the burst dispatches once.
+  Gates before the debounce still run in arrival order, and handlers still run
+  one at a time. A newer signal now drops the waiting one at once instead
+  of after its full quiet period.
 - Dry-run `PolicyEngine.as_gate()` is now shadow mode. It audits
   `would_allow`, `would_deny` and `require_approval` decisions and admits every
   call. Previously a dry run blocked every call it would deny, so measuring a
