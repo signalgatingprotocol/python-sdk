@@ -1,10 +1,10 @@
 """Tests for the fail-closed policy engine."""
 
-import asyncio
 import json
 
 import pytest
 
+from signal_gating.errors import AgentError
 from signal_gating.security.enforcement import Decision, PolicyEngine
 from signal_gating.security.risk import RiskLevel, ToolRisk
 
@@ -40,6 +40,100 @@ def test_send_allowed_when_approver_accepts():
     e = _engine(approver=lambda req: True)
     e.register("send_email", ToolRisk(RiskLevel.SEND, ("outbound",), 0.9))
     assert e.evaluate("send_email") is Decision.ALLOW
+
+
+class _NonBooleanApproval:
+    def __bool__(self):
+        raise AssertionError("approval results must not be coerced")
+
+    def __repr__(self):
+        raise AssertionError("approval results must not be disclosed")
+
+
+@pytest.mark.parametrize(
+    "returned",
+    [
+        pytest.param("deny", id="string"),
+        pytest.param(1, id="integer"),
+        pytest.param({"approved": False, "detail": "private-result"}, id="mapping"),
+        pytest.param(None, id="none"),
+        pytest.param(_NonBooleanApproval(), id="custom-object"),
+    ],
+)
+def test_non_boolean_approval_is_denied_and_audited(tmp_path, returned):
+    audit = tmp_path / "audit.jsonl"
+    requests = []
+
+    def approve(request):
+        requests.append(request)
+        return returned
+
+    engine = _engine(approver=approve, audit_path=audit)
+    engine.register("reviewed_tool", ToolRisk(RiskLevel.SEND))
+
+    assert engine.evaluate("reviewed_tool", {"value": "original"}, "worker") is Decision.DENY
+    assert len(requests) == 1
+    assert len(engine.records) == 1
+    record = engine.records[0]
+    assert record.tool_name == "reviewed_tool"
+    assert record.agent_name == "worker"
+    assert record.risk_level == "SEND"
+    assert record.decision == "deny"
+    assert type(returned).__name__ in record.reason
+    assert "return True or False" in record.reason
+    persisted = audit.read_text()
+    assert "private-result" not in persisted
+    assert [json.loads(line) for line in persisted.splitlines()] == [record.to_dict()]
+
+
+@pytest.mark.parametrize("policy_required", [False, True], ids=["risk-ceiling", "yaml-rule"])
+@pytest.mark.parametrize(
+    "returned",
+    [
+        pytest.param(True, id="true"),
+        pytest.param(False, id="false"),
+        pytest.param("deny", id="string"),
+        pytest.param(1, id="integer"),
+        pytest.param({"approved": False}, id="mapping"),
+    ],
+)
+async def test_tool_execution_requires_boolean_approval(policy_required, returned):
+    from signal_gating.agent import ToolCallSignal
+    from signal_gating.core import Agent, Mesh
+    from signal_gating.policy.loader import engine_from_policy, load_policy_from_dict
+
+    risk = RiskLevel.READ if policy_required else RiskLevel.SEND
+    if policy_required:
+        policy = load_policy_from_dict({"rules": [{"require_approval": True}]})
+        engine = engine_from_policy(policy)
+    else:
+        engine = _engine()
+    requests = []
+    executed = []
+
+    def approve(request):
+        requests.append(request)
+        return returned
+
+    engine.approver = approve
+    engine.register("reviewed_tool", ToolRisk(risk))
+    worker = Agent("worker", gates=[engine.as_gate("worker")])
+
+    @worker.tool(risk=risk)
+    def reviewed_tool(value: str) -> None:
+        executed.append(value)
+
+    async with Mesh([worker]) as mesh:
+        await mesh.inject(
+            worker, ToolCallSignal(tool_name="reviewed_tool", arguments={"value": "original"})
+        )
+
+    assert len(requests) == 1
+    assert requests[0].arguments == {"value": "original"}
+    assert requests[0].agent_name == "worker"
+    assert executed == (["original"] if returned is True else [])
+    assert len(engine.records) == 1
+    assert engine.records[0].decision == ("allow" if returned is True else "deny")
 
 
 def test_dry_run_records_would_decisions(tmp_path):
@@ -120,7 +214,7 @@ async def test_mesh_tool_approval_uses_call_arguments(recipient, approved):
             )
             assert result == payload
         else:
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(AgentError, match="blocked by gate 'policy_enforcement'"):
                 await mesh.call_tool(
                     worker, "send_email", to=recipient, payload=payload, timeout=0.05
                 )
@@ -246,3 +340,50 @@ def test_tool_decorator_defaults_unknown():
     spec = agent.get_tool("do_something")
     assert spec is not None
     assert spec.risk is RiskLevel.UNKNOWN
+
+
+async def test_dry_run_gate_never_blocks_and_records_what_it_would_do():
+    """Dry run is shadow mode: every tool call passes, every decision is audited."""
+    from signal_gating.agent import ToolCallSignal
+
+    rejected = []
+    e = _engine(dry_run=True, approver=lambda req: rejected.append(req) or False)
+    e.register("read_file", ToolRisk(RiskLevel.READ, (), 1.0))
+    e.register("send_email", ToolRisk(RiskLevel.SEND, (), 1.0))
+    gate = e.as_gate("worker")
+
+    for tool in ("read_file", "send_email", "delete_db"):
+        signal = ToolCallSignal(tool_name=tool)
+        assert await gate.process(signal) is signal
+
+    assert [r.decision for r in e.records] == [
+        "would_allow", "require_approval", "would_deny",
+    ]
+    assert rejected == []  # approvers are never consulted in a dry run
+
+
+async def test_dry_run_mesh_executes_tools_an_enforcing_policy_would_block():
+    from signal_gating.core import Agent, Mesh
+
+    for dry_run, expected in ((True, ["shadowed"]), (False, [])):
+        engine = _engine(dry_run=dry_run)
+        engine.register("send_email", ToolRisk(RiskLevel.SEND))
+        worker = Agent("worker", gates=[engine.as_gate("worker")])
+        executed = []
+
+        @worker.tool(risk=RiskLevel.SEND)
+        async def send_email(to: str) -> str:
+            executed.append(to)
+            return to
+
+        async with Mesh([worker]) as mesh:
+            if dry_run:
+                assert await mesh.call_tool(
+                    worker, "send_email", to="shadowed", timeout=1
+                ) == "shadowed"
+            else:
+                with pytest.raises(AgentError, match="blocked by gate 'policy_enforcement'"):
+                    await mesh.call_tool(worker, "send_email", to="blocked", timeout=0.05)
+
+        assert executed == expected
+        assert engine.records[-1].decision == "require_approval"

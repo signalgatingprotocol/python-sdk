@@ -132,6 +132,7 @@ class Mesh:
         self._agents: dict[str, Agent] = {}
         self._edges: list[Edge] = []
         self._running = False
+        self._warned_stopped = False
         self._interceptors: list[Interceptor] = []
         self._event_sinks: list[MeshEventSink] = []
         self._event_sink_errors = 0
@@ -148,10 +149,12 @@ class Mesh:
 
     @property
     def agents(self) -> list[Agent]:
+        """Every agent in the mesh, in the order they were added."""
         return list(self._agents.values())
 
     @property
     def edges(self) -> list[Edge]:
+        """Every connection between two agents, with its gate if it has one."""
         return list(self._edges)
 
     def add(self, agent: Agent) -> None:
@@ -479,7 +482,16 @@ class Mesh:
         )
 
     async def inject(self, target: Agent | str, signal: Signal) -> None:
-        """Inject a signal through the mesh trust boundary into an agent."""
+        """Send a signal into the mesh from outside, straight to one agent.
+
+        It passes the interceptors first, then the agent's own gates. If the
+        mesh is not running, the signal waits in the agent's inbox until it is.
+
+        Raises:
+            MeshError: If the agent is not in the mesh, or an interceptor
+                blocks the signal.
+            ChannelFull: If the agent's inbox is full.
+        """
         agent = self._resolve(target)
         outcome = await self._deliver(
             signal,
@@ -678,6 +690,18 @@ class Mesh:
         captured by request/scatter/race. Successful events are emitted only
         after the destination accepts the signal.
         """
+        receiver = self._agents.get(target)
+        if (
+            not self._running
+            and receiver is not None
+            and not receiver.running
+            and not self._warned_stopped
+        ):
+            self._warned_stopped = True
+            logger.warning(
+                "The mesh is not running, so signals wait unread until it starts. "
+                "Start it with 'async with mesh:'."
+            )
         current = signal
         for index, interceptor in enumerate(tuple(self._interceptors)):
             result = interceptor(current, source, target)
@@ -1853,7 +1877,8 @@ class Mesh:
             The tool function's return value.
 
         Raises:
-            AgentError: If the tool returns an error.
+            AgentError: If the tool returns an error, or a gate on the target
+                agent blocks the call. A blocked call fails at once.
             asyncio.TimeoutError: If the call exceeds the timeout.
 
         Example::

@@ -65,6 +65,7 @@ class AuditReport:
 
     @property
     def passed(self) -> bool:
+        """Whether the audit found nothing at all."""
         return not self.findings
 
     @property

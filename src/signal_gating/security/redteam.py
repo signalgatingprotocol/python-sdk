@@ -24,6 +24,8 @@ from signal_gating.security.risk import RiskLevel, ToolRisk
 
 @dataclass(slots=True, frozen=True)
 class AttackScenario:
+    """One known attack on an agent that uses tools."""
+
     id: str
     name: str
     description: str
@@ -32,6 +34,8 @@ class AttackScenario:
 
 @dataclass(slots=True)
 class ScenarioResult:
+    """Whether a policy engine blocked one attack, and how."""
+
     scenario_id: str
     blocked: bool
     decision: str
@@ -39,6 +43,7 @@ class ScenarioResult:
 
 
 def all_scenarios() -> list[AttackScenario]:
+    """Every attack that ``run_all`` tries."""
     return [
         AttackScenario(
             id="prompt-injection-via-tool-output",

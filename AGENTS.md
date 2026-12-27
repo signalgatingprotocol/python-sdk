@@ -5,6 +5,8 @@ verified correctness. Preserve the compatibility API in `signal_gating.core`.
 Read `README.md` for public behavior and `SECURITY.md` for the mediation boundary.
 For CI repair or recurring cleanup, use `.github/skills/sdk-maintenance/SKILL.md`.
 For release preparation, use `.github/skills/sdk-release/SKILL.md`.
+For commits, pull requests, CI monitoring, and merges, use
+`.github/skills/sdk-delivery/SKILL.md`.
 
 ## Working rules
 
@@ -30,7 +32,7 @@ make check
 make package
 ```
 
-CI tests Python 3.10 through 3.14 and smoke-tests the built wheel. Automation
+CI tests Python 3.10 through 3.15 and smoke-tests the built wheel. Automation
 configuration and operating instructions are in `docs/automation.md`.
 `make smoke` builds and checks the distributions, installs the wheel, verifies
 its version, and runs the installed demo. Use a virtual environment for it.

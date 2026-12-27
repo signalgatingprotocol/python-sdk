@@ -4,15 +4,19 @@ This file records user-visible changes to the Signal Gating Python SDK. The
 project follows [Semantic Versioning](https://semver.org/); APIs outside the
 documented stable core may still change during the `0.x` series.
 
-## Unreleased
-
-## 0.1.0 - release candidate
+## 0.1.0 - 2026-12-27
 
 The first public alpha establishes the SDK's signal-routing model and a stable
 integration surface for early adopters.
 
 ### Added
 
+- `signal-gating`, one command for the shell. `demo` runs the built-in proof,
+  `filter` runs your own JSON events through the priority and dedup gates, with
+  fields read from nested objects and a saved log judged by its own clock, and
+  `policy` checks a tool policy file or prints its decision for one tool.
+  `signal-gating-demo` still works.
+- Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
 - Typed, immutable signals with metadata, priority, correlation, and evolution.
 - Composable gates for filtering, transformation, deduplication, timing,
   resilience, batching, and conditional routing.
@@ -54,8 +58,63 @@ integration surface for early adopters.
 - `SECURITY.md`: supported versions, private vulnerability reporting, and
   the security scope of the SDK.
 
+### Changed
+
+- Python 3.15 is supported and tested.
+- Every public class, method and property has a docstring, and a test keeps it so.
+- `signal-gating-demo` prints one line per alert before the metrics: admitted
+  or dropped, and the gate that dropped it, read back from the trace. The
+  README opens with a one-command `uvx` run of it. The metric lines and the
+  exit code are unchanged.
+
 ### Fixed
 
+- `Gate.deduplicate` no longer slows down as it remembers more signals. A file
+  of 20,000 different events took 8.5 seconds and now takes 0.4.
+- `Gate.deduplicate` rejects a window that is not a number. It used to admit
+  every repeat.
+- A policy rule must now say one thing. A rule with both `allow: true` and
+  `deny: true` used to allow, and `allow: "yes"`, or no action at all, used to
+  deny without a word. Policy errors name the file and the rule, and a denial
+  names the rule that made it. A default denial used to claim that a rule matched.
+- Handlers can be plain functions, as tools and hooks already could. One used to
+  run and then be recorded as failed.
+- A signal field the class does not have, such as `prioirty=9`, is now named in a
+  warning. It used to be dropped, which left the priority at 0.
+- Emitting from an agent with no connections, or sending into a mesh that is not
+  running, now logs a warning the first time. Both used to say nothing.
+- The package now asks for Pydantic 2.7 or newer. It has never worked on older
+  versions, though it said it did.
+- A tool call blocked by a gate on the target agent, such as
+  `PolicyEngine.as_gate()`, now fails at once with an `AgentError` that names
+  the gate. It used to wait out the full timeout, 30 seconds by default, and
+  raise `TimeoutError`. The cause of a gate error stays in the dead-letter queue
+  and is not sent to the caller.
+- A policy file with an unknown key or risk level is now rejected. A rule with a
+  misspelled `match` key, such as `tool` for `tools`, used to match every tool.
+- A gate that raises no longer takes the agent down. The signal was lost with no
+  record and the agent restarted; after `max_restarts` such signals (three by
+  default) the next one stopped the agent for good. The signal now goes to the
+  dead-letter queue as `gate_error`, the trace names the gate, `on_error` hooks
+  run, and the agent keeps going. The signal is still dropped, never dispatched.
+- A gate that returns something other than a signal or `None`, such as
+  `Gate(lambda s: s.priority > 5)`, is now a `gate_error` that points to
+  `Gate.filter`. Every signal through it used to vanish and count as processed.
+- `Mesh.wait_idle()` and a clean `async with mesh` exit no longer overtake a
+  signal on its way from the inbox to the agent. The mesh could report idle too
+  early, and on exit a downstream emit could hit a closed inbox and be lost.
+- A cancelled `Channel.receive()` no longer moves its signal behind newer ones.
+- `Gate.debounce` now coalesces bursts inside an agent. The agent ran inbound
+  gates one signal at a time, so each queued signal waited out the quiet
+  period alone and passed: a burst of ten dispatched ten times. The gate now
+  releases the agent's loop while it waits, and the burst dispatches once.
+  Gates before the debounce still run in arrival order, and handlers still run
+  one at a time. A newer signal now drops the waiting one at once instead
+  of after its full quiet period.
+- Dry-run `PolicyEngine.as_gate()` is now shadow mode. It audits
+  `would_allow`, `would_deny` and `require_approval` decisions and admits every
+  call. Previously a dry run blocked every call it would deny, so measuring a
+  policy against live traffic enforced it.
 - Gate-based approval callbacks now receive the actual tool arguments.
   Mutable built-in values are isolated from the executing call; custom
   objects follow Python's `deepcopy` semantics.
@@ -75,5 +134,5 @@ integration surface for early adopters.
 
 ### Requirements
 
-- Python 3.10 through 3.14.
-- Pydantic 2 or newer.
+- Python 3.10 through 3.15.
+- Pydantic 2.7 or newer.

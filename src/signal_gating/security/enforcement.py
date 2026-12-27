@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 
 class Decision(str, Enum):
+    """What a policy decided about a tool call."""
+
     ALLOW = "allow"
     DENY = "deny"
     REQUIRE_APPROVAL = "require_approval"
@@ -58,6 +60,8 @@ Approver = Callable[[ApprovalRequest], bool]
 
 @dataclass(slots=True)
 class AuditRecord:
+    """One decision, as kept in ``PolicyEngine.records`` and written to the audit file."""
+
     timestamp: float
     tool_name: str
     agent_name: str
@@ -77,7 +81,11 @@ class AuditRecord:
 
 
 class PolicyEngine:
-    """Fail-closed tool-call authorization."""
+    """Fail-closed tool-call authorization.
+
+    Approval callbacks must return True or False. Other return types are
+    denied and audited.
+    """
 
     def __init__(
         self,
@@ -120,6 +128,21 @@ class PolicyEngine:
                 f"{self.max_auto_approve.name}",
             )
 
+        return self._require_approval(
+            tool_name, arguments, agent_name, risk,
+            f"risk {risk.level.name} exceeds auto-approve ceiling "
+            f"{self.max_auto_approve.name}",
+        )
+
+    def _require_approval(
+        self,
+        tool_name: str,
+        arguments: dict[str, object] | None,
+        agent_name: str,
+        risk: ToolRisk,
+        reason: str,
+    ) -> Decision:
+        """Request approval for a registered tool, regardless of its risk ceiling."""
         if self.approver is not None and not self.dry_run:
             # Copy only for an approval callback, including mutable leaves.
             # Custom objects retain their __deepcopy__ hook's copy semantics.
@@ -129,12 +152,16 @@ class PolicyEngine:
                     arguments=deepcopy(arguments) if arguments is not None else {},
                     risk=risk,
                     agent_name=agent_name,
-                    reason=(
-                        f"risk {risk.level.name} exceeds auto-approve ceiling "
-                        f"{self.max_auto_approve.name}"
-                    ),
+                    reason=reason,
                 )
             )
+            if type(approved) is not bool:
+                return self._record(
+                    tool_name, agent_name, risk.level,
+                    Decision.DENY,
+                    f"approval callback returned {type(approved).__name__}; "
+                    "return True or False",
+                )
             if approved:
                 return self._record(
                     tool_name, agent_name, risk.level,
@@ -149,8 +176,10 @@ class PolicyEngine:
         return self._record(
             tool_name, agent_name, risk.level,
             Decision.REQUIRE_APPROVAL,
-            f"risk {risk.level.name} exceeds auto-approve ceiling "
-            f"{self.max_auto_approve.name}; no approver configured",
+            f"{reason}; " + (
+                "approval not requested in dry run"
+                if self.dry_run else "no approver configured"
+            ),
         )
 
     def _record(
@@ -183,6 +212,7 @@ class PolicyEngine:
 
     @property
     def records(self) -> list[AuditRecord]:
+        """Every decision so far, oldest first."""
         return list(self._records)
 
     def denial_rate(self) -> float:
@@ -206,6 +236,10 @@ class PolicyEngine:
 
             engine = PolicyEngine(max_auto_approve=RiskLevel.READ)
             worker = Agent("worker", gates=[engine.as_gate("worker")])
+
+        With ``dry_run=True`` the gate is shadow mode: it audits what it
+        would decide and admits every call, so a policy can be measured
+        against live traffic before it blocks anything.
         """
         from signal_gating.agent import ToolCallSignal
         from signal_gating.gate import Gate
@@ -219,7 +253,7 @@ class PolicyEngine:
                     arguments=deep_thaw(signal.arguments),
                     agent_name=agent_name,
                 )
-                return decision in (Decision.ALLOW, Decision.WOULD_ALLOW)
+                return engine.dry_run or decision is Decision.ALLOW
             return True
 
         return Gate.filter(_check, name="policy_enforcement")

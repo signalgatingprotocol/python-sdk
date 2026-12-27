@@ -1,13 +1,28 @@
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
 
-from signal_gating.demo import TriageResult
+from signal_gating.demo import TriageResult, incident_stream, run_scenario
 
-EXPECTED_OUTPUT = """signals_in=12
+EXPECTED_OUTPUT = """12 alerts -> incident-triage, gates: by_priority(7) >> deduplicate(60s)
+drop  p2  checkout  informational-0  priority_filter
+drop  p2  checkout  informational-1  priority_filter
+drop  p2  checkout  informational-2  priority_filter
+drop  p2  checkout  informational-3  priority_filter
+drop  p2  checkout  informational-4  priority_filter
+drop  p2  checkout  informational-5  priority_filter
+admit p9  checkout  payments-down
+admit p9  identity  login-errors
+admit p9  orders    queue-stalled
+drop  p9  checkout  payments-down    dedup
+drop  p9  identity  login-errors     dedup
+drop  p9  orders    queue-stalled    dedup
+
+signals_in=12
 signals_admitted=3
 handler_load_reduction=75.0%
 priority_drops=6
@@ -61,3 +76,15 @@ def test_demo_pass_requires_the_exact_expected_fixture() -> None:
 
     assert getattr(valid, "matches_expected_fixture", False)
     assert not getattr(lost_incident, "matches_expected_fixture", False)
+
+
+def test_every_alert_gets_one_decision_and_every_drop_names_its_gate() -> None:
+    result = asyncio.run(run_scenario())
+    dropped_by = [decision.gate for decision in result.decisions if not decision.admitted]
+
+    assert [decision.alert.fingerprint for decision in result.decisions] == [
+        alert.fingerprint for alert in incident_stream()
+    ]
+    assert sum(decision.admitted for decision in result.decisions) == result.admitted_alerts
+    assert all(decision.gate is None for decision in result.decisions if decision.admitted)
+    assert dropped_by == ["priority_filter"] * 6 + ["dedup"] * 3

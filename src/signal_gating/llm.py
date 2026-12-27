@@ -57,7 +57,9 @@ class LLMClient(Protocol):
     """Minimal structural type for an OpenAI-compatible async client."""
 
     @property
-    def chat(self) -> _Chat: ...
+    def chat(self) -> _Chat:
+        """The client's chat API. ``chat.completions.create`` is the only call made."""
+        ...
 
 
 _JSON_TYPES = {
@@ -88,9 +90,13 @@ def _param_schema(t: Any) -> dict[str, Any]:
 class ToolProvider(Protocol):
     """Supplies tools to an LLMAgent: OpenAI-format schemas plus an async invoker."""
 
-    def tool_schemas(self) -> list[dict[str, Any]]: ...
+    def tool_schemas(self) -> list[dict[str, Any]]:
+        """The tools the model may call, as OpenAI function schemas."""
+        ...
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any: ...
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        """Run one tool and return its result."""
+        ...
 
 
 class MeshToolProvider:
@@ -212,6 +218,7 @@ class MeshToolProvider:
         return index
 
     def tool_schemas(self) -> list[dict[str, Any]]:
+        """The allowed tools, as OpenAI function schemas."""
         schemas: list[dict[str, Any]] = []
         for name, (_owner, spec) in self._index().items():
             schemas.append(
@@ -236,6 +243,11 @@ class MeshToolProvider:
         return schemas
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        """Run an allowed tool through the mesh and return its result.
+
+        Raises:
+            AgentError: If the tool is not allowed, fails, or is blocked by a gate.
+        """
         index = self._index()
         if name not in index:
             if self._allow is None:

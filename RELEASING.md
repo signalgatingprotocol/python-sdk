@@ -25,8 +25,7 @@ needs no long-lived PyPI token.
 
 1. Start from a clean, current `main` checkout.
 2. Finalize `CHANGELOG.md`: move unreleased entries into
-   `## <version> - YYYY-MM-DD`. For the first release, replace
-   `## 0.1.0 - release candidate` with the release date.
+   `## <version> - YYYY-MM-DD`, dated the day it is published.
 3. Update the version in both `pyproject.toml` and
    `src/signal_gating/__init__.py`.
 4. In a virtual environment, run the same checks as CI:

@@ -99,14 +99,17 @@ class AgentPool:
 
     @property
     def size(self) -> int:
+        """How many workers take work."""
         return len(self._workers)
 
     @property
     def workers(self) -> list[Agent]:
+        """The workers that take work, oldest first."""
         return list(self._workers)
 
     @property
     def worker_names(self) -> list[str]:
+        """Names of the workers, such as ``workers[0]``."""
         return [w.name for w in self._workers]
 
     def _create_worker(self) -> Agent:

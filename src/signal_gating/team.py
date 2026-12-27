@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 
 class Mail(Signal):
+    """A message from one team member to another."""
+
     __signal_type__: ClassVar[str] = "sgp.team.mail"
     to: str = ""
     sender: str = ""
@@ -29,17 +31,23 @@ class Mail(Signal):
 
 
 class TaskAssigned(_PayloadSignal):
+    """Asks a member to do a task. The member replies with a ``TaskResult``."""
+
     __signal_type__: ClassVar[str] = "sgp.team.task_assigned"
     task_id: str = ""
     brief: str = ""
 
 
 class TaskResult(_ResultSignal):
+    """A member's answer to a ``TaskAssigned``. ``result`` is saved on the board."""
+
     __signal_type__: ClassVar[str] = "sgp.team.task_result"
     task_id: str = ""
 
 
 class MemberIdle(Signal):
+    """Tells the lead that a member has run out of work."""
+
     __signal_type__: ClassVar[str] = "sgp.team.member_idle"
     member: str = ""
 
@@ -98,6 +106,7 @@ class Team:
 
     @property
     def members(self) -> dict[str, str]:
+        """Each member's name and role."""
         return dict(self._members)
 
     def lead(self, agent: Agent | str) -> None:
@@ -106,6 +115,11 @@ class Team:
         self._lead = agent if isinstance(agent, str) else agent.name
 
     def enroll(self, agent: Agent, role: str = "member") -> None:
+        """Add an agent to the team. It starts taking tasks at once if the team has started.
+
+        Raises:
+            TeamError: If it is already a member, or the team is dissolved.
+        """
         if self._dissolved:
             raise TeamError(f"team {self.name!r} is dissolved")
         if agent.name in self._members:
@@ -119,9 +133,15 @@ class Team:
     # -- coordination ------------------------------------------------------------
 
     async def open(self, brief: str, **kwargs: Any) -> str:
+        """Add a task to the board and return its id. Takes the options of ``TaskBoard.open``."""
         return await self.board.open(brief, **kwargs)
 
     async def assign(self, task_id: str, member: str) -> None:
+        """Give a task to one member.
+
+        Raises:
+            TeamError: If the member is unknown or the task cannot be claimed.
+        """
         if member not in self._members:
             raise TeamError(f"unknown member {member!r}")
         task = await self.board.claim(member, task_id=task_id)
@@ -132,11 +152,13 @@ class Team:
         steward.wake.set()
 
     async def send(self, to: str, body: str, *, sender: str = "") -> None:
+        """Send a ``Mail`` to one agent."""
         await self._mesh.inject(to, Mail(to=to, sender=sender, body=body))
 
     # -- lifecycle -----------------------------------------------------------------
 
     async def start(self) -> None:
+        """Start handing out tasks. ``async with team:`` does this for you."""
         if self._dissolved:
             raise TeamError(f"team {self.name!r} is dissolved")
         self._started = True
@@ -183,6 +205,7 @@ class Team:
             await agent.stop()
 
     async def dissolve(self) -> None:
+        """Shut down every member and end the team. A dissolved team cannot start again."""
         if self._dissolved:
             raise TeamError(f"team {self.name!r} is already dissolved")
         for member in list(self._members):

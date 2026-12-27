@@ -1,40 +1,44 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "signal-gating"
 version = "0.1.0"
-description = "The Signal Gating Protocol SDK: agent-native signal orchestration for autonomous AI systems"
+description = "Decide which events reach which agent, and keep a record of every decision."
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
-    { name = "Signal Gating Protocol" },
+    { name = "Preston Jones" },
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 dependencies = [
-    "pydantic>=2.0",
+    "pydantic>=2.7",
     "pyyaml>=6.0",
 ]
 
 [project.scripts]
+signal-gating = "signal_gating.cli:main"
 signal-gating-demo = "signal_gating.demo:main"
+signal-gating-executive = "signal_gating.executive.cli:main"
 
 [project.optional-dependencies]
 dev = [
+    "hatchling",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "ruff>=0.4",
@@ -58,9 +62,17 @@ Issues = "https://github.com/signalgatingprotocol/python-sdk/issues"
 [tool.hatch.build.targets.wheel]
 packages = ["src/signal_gating"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/.superpowers", "/docs/superpowers", "/.github"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+addopts = "-m 'not slow'"
+markers = [
+    "slow: executive-kernel evaluation and acceptance runs (about 5 minutes); make check runs them",
+]
 
 [tool.ruff]
 target-version = "py310"
