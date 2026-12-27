@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
 from signal_gating.channel import Channel, PriorityChannel
-from signal_gating.errors import AgentError
+from signal_gating.errors import AgentError, RequestError
 from signal_gating.gate import Gate, _collect_admitted, _forget, _release_caller
 from signal_gating.security.risk import RiskLevel
 from signal_gating.signal import Signal
@@ -306,6 +306,16 @@ class DeadLetterQueue:
         self._signals.clear()
 
 
+class _Waiter:
+    """A mesh call waiting for one agent's reply, and why the reply may not come."""
+
+    __slots__ = ("fail", "note")
+
+    def __init__(self, fail: Callable[[Exception], None]) -> None:
+        self.fail = fail
+        self.note = ""
+
+
 class Agent:
     """An autonomous entity that processes signals through gates.
 
@@ -384,6 +394,8 @@ class Agent:
 
         # Request/response pending futures
         self._pending_requests: dict[str, asyncio.Future[Signal]] = {}
+        # Mesh calls waiting for this agent to reply, by correlation ID.
+        self._waiting: dict[str, _Waiter] = {}
 
         # Tool registry: agent-native function calling
         self._tools: dict[str, ToolSpec] = {}
@@ -575,6 +587,11 @@ class Agent:
 
         try:
             return await asyncio.wait_for(operation(), timeout=timeout)
+        except asyncio.TimeoutError as error:
+            raise asyncio.TimeoutError(
+                f"Agent {self.name!r} got no reply within {timeout:g}s. The other agent must "
+                "call reply() and be connected back to this one."
+            ) from error
         finally:
             self._pending_requests.pop(cid, None)
 
@@ -674,6 +691,9 @@ class Agent:
                 self._trace(signal, gate.name, "error", start)
                 _forget(admitted)
                 await self._record_failure(signal, "gate_error", e)
+                # The cause stays in the dead-letter queue. It may hold what a gate looked up.
+                if not isinstance(signal, ToolCallSignal):
+                    self._fail_request(signal, f"its gate {gate.name!r} failed")
             else:
                 self._trace(signal, gate.name, "rejected" if result is None else "passed", start)
                 if result is not None:
@@ -681,9 +701,24 @@ class Agent:
                     continue
                 self._rejected_count += 1
                 self.dead_letters.add(signal, "gate_rejected", self.name)
+                self._note(signal, f"its gate {gate.name!r} stopped the request")
             await self._refuse_tool_call(signal, gate.name)
             return None
         return current
+
+    def _note(self, signal: Signal, note: str) -> None:
+        """Keep the reason a request may time out."""
+        waiter = self._waiting.get(signal.correlation_id)
+        if waiter is not None:
+            waiter.note = note
+
+    def _fail_request(self, signal: Signal, reason: str, cause: Exception | None = None) -> None:
+        """End the wait for a reply that will not come."""
+        waiter = self._waiting.get(signal.correlation_id)
+        if waiter is not None:
+            error = RequestError(self.name, reason)
+            error.__cause__ = cause
+            waiter.fail(error)
 
     async def _refuse_tool_call(self, signal: Signal, gate: str) -> None:
         """Answer a tool call no handler will see, so its caller does not wait in vain."""
@@ -721,6 +756,10 @@ class Agent:
                 dispatched = True
 
         kind = type(signal)
+        if dispatched:
+            self._note(signal, "its handler finished without a reply")
+        else:
+            self._fail_request(signal, f"no handler for {kind.__name__}")
         if not dispatched and not kind._handler_optional and kind not in self._warned_unhandled:
             self._warned_unhandled.add(kind)
             logger.warning(
@@ -808,6 +847,7 @@ class Agent:
                 if not isinstance(e, Exception):
                     raise
                 await self._record_failure(gated, "handler_error", e)
+                self._fail_request(gated, f"request failed: {type(e).__name__}: {e}", e)
                 return
 
         self._trace(signal, "dispatch", "processed", start)

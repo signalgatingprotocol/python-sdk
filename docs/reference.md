@@ -206,6 +206,11 @@ Request/response: agents can ask questions and wait for answers:
 response = await planner.request(TaskSignal(task="analyze data"), timeout=5.0)
 ```
 
+`mesh.request(worker, signal)` asks one agent directly. If that agent has no handler
+for the signal, or its gate or handler raises, the wait ends at once with an
+`AgentError` that says why. If it stays silent, the `TimeoutError` names the agent
+and, when known, the gate that stopped the request.
+
 **Restartable agents**: agents can be stopped and restarted with fresh inboxes:
 
 ```python
@@ -315,7 +320,8 @@ responses = await mesh.scatter(
 
 Scatter is all-or-nothing: if any target misses the deadline, it raises
 `asyncio.TimeoutError` naming every missing agent instead of returning ambiguous
-partial data. For custom partial-result policies, compose individual
+partial data. If a target fails, it raises that `AgentError` at once. For custom
+partial-result policies, compose individual
 `mesh.request()` tasks.
 
 Each scatter target must be unique, including when mixing agent objects and
@@ -360,7 +366,7 @@ result = await mesh.workflow(
 )
 ```
 
-**Race**: first response wins:
+**Race**: first response wins, and agents that fail are skipped:
 
 ```python
 # Try multiple strategies in parallel, take the fastest

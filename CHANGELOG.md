@@ -22,6 +22,10 @@ documented stable core may still change during the `0.x` series.
   that fails still ends the run, and its error is not sent to the model.
 - A signal that reaches an agent with no handler for it is now logged as a warning,
   once for each type. It used to vanish.
+- `mesh.request()`, `scatter()` and `race()` stop waiting as soon as the agent fails
+  or has no handler, and say why. They used to wait out the whole timeout, 30 seconds
+  by default, and `request()` and `race()` then raised an error with no message. The
+  new error is an `AgentError` and still a `TimeoutError`.
 
 ## 0.1.0 - 2026-12-27
 

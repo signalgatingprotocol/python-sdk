@@ -296,6 +296,17 @@ async def test_scatter_response_block_fails_immediately_and_cleans_captures() ->
     assert second._outbox == []
 
 
+def _silent(name: str) -> Agent:
+    """An agent that handles a message and never replies."""
+    agent = Agent(name)
+
+    @agent.on(Message)
+    async def handle(message: Message) -> None:
+        pass
+
+    return agent
+
+
 async def test_scatter_timeout_bounds_dispatch_and_removes_captures() -> None:
     workers = [Agent("worker-a"), Agent("worker-b")]
     mesh = Mesh(workers)
@@ -315,7 +326,7 @@ async def test_scatter_timeout_bounds_dispatch_and_removes_captures() -> None:
 
 
 async def test_scatter_timeout_bounds_blocked_event_sink_and_removes_captures() -> None:
-    workers = [Agent("worker-a"), Agent("worker-b")]
+    workers = [_silent("worker-a"), _silent("worker-b")]
     mesh = Mesh(workers)
 
     async def blocked_timeout_sink(event: MeshEvent) -> None:
@@ -338,7 +349,7 @@ async def test_scatter_timeout_bounds_blocked_event_sink_and_removes_captures() 
 
 
 async def test_scatter_timeout_observes_failed_future_sink_without_warning() -> None:
-    workers = [Agent("worker-a"), Agent("worker-b")]
+    workers = [_silent("worker-a"), _silent("worker-b")]
     mesh = Mesh(workers)
     loop = asyncio.get_running_loop()
     unhandled: list[dict[str, object]] = []
@@ -379,7 +390,7 @@ async def test_scatter_timeout_disposes_custom_awaitable_sink_without_delay() ->
         def close(self) -> None:
             self.disposed = True
 
-    workers = [Agent("worker-a"), Agent("worker-b")]
+    workers = [_silent("worker-a"), _silent("worker-b")]
     mesh = Mesh(workers)
     awaitable = DisposableAwaitable()
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 
 class SignalGatingError(Exception):
     """Base exception for all Signal Gating Protocol errors."""
@@ -46,6 +48,14 @@ class AgentError(SignalGatingError):
     def __init__(self, agent_name: str, message: str):
         self.agent_name = agent_name
         super().__init__(f"Agent '{agent_name}': {message}")
+
+
+class RequestError(AgentError, asyncio.TimeoutError):
+    """An agent will not answer a request, because it failed or has no handler for it.
+
+    It is also a ``TimeoutError``, since callers used to wait out the timeout, so code
+    that catches one keeps working.
+    """
 
 
 class MeshError(SignalGatingError):
