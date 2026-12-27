@@ -18,6 +18,9 @@ from signal_gating.registry import _auto_register, from_wire, to_wire, wire_type
 
 T = TypeVar("T", bound="Signal")
 
+# Python remembers every distinct warning, so names from outside must run out.
+_warnings_left = iter(range(1000))
+
 
 class Signal(BaseModel):
     """An immutable, typed event that flows through the gating protocol.
@@ -51,7 +54,9 @@ class Signal(BaseModel):
     @classmethod
     def _warn_about_unknown_fields(cls, data: Any) -> Any:
         if isinstance(data, dict) and not data.keys() <= cls.model_fields.keys():
-            for name in cls._unknown_fields(data):
+            for name in cls._unknown_fields(data)[:3]:
+                if next(_warnings_left, None) is None:
+                    break
                 close = get_close_matches(name, cls.model_fields, 1)
                 hint = f" Did you mean {close[0]!r}?" if close else ""
                 warnings.warn(

@@ -124,6 +124,14 @@ def test_a_misspelled_field_is_named() -> None:
     assert caught[0].filename == __file__
 
 
+def test_unknown_fields_from_outside_cannot_pile_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("signal_gating.signal._warnings_left", iter(range(5)))
+    with pytest.warns(UserWarning) as caught:
+        for batch in range(4):
+            Task(**{f"field_{batch}_{n}": n for n in range(50)})  # type: ignore[arg-type]
+    assert len(caught) == 5
+
+
 def test_a_field_with_another_name_is_known() -> None:
     class Renamed(Signal):
         kind: str = Field(default="", alias="type")

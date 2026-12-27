@@ -182,7 +182,7 @@ def from_wire(data: dict[str, Any], *, strict: bool = True) -> Signal:
             raise UnknownSignalType(type_name)
         return _reconstruct_untyped(payload, type_name)
     # A newer sender may include fields this version does not have yet.
-    newer = cls._unknown_fields(payload)
+    newer = set(cls._unknown_fields(payload))
     if newer:
         payload = {name: value for name, value in payload.items() if name not in newer}
     try:

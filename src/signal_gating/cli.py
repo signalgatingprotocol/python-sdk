@@ -18,7 +18,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from signal_gating import demo
 from signal_gating.core import Gate, Signal
-from signal_gating.policy.loader import engine_from_policy, load_policy
+from signal_gating.policy.loader import _plain, engine_from_policy, load_policy
 from signal_gating.security import Decision, RiskLevel, ToolRisk
 
 _TIME = TypeAdapter(datetime)
@@ -56,7 +56,11 @@ def _field(event: dict[str, Any], name: str) -> Any:
     value: Any = event
     for part in name.split("."):
         if not isinstance(value, dict) or part not in value:
-            found = ", ".join(list(value)[:8]) if isinstance(value, dict) else _shown(value)
+            found = (
+                ", ".join(_plain(key) for key in list(value)[:8])
+                if isinstance(value, dict)
+                else _shown(value)
+            )
             raise _UnreadableError(f"no field {name!r}", f"; found {found or 'nothing'}")
         value = value[part]
     return value
@@ -202,7 +206,7 @@ def _run_policy(args: argparse.Namespace) -> int:
         print(f"warning: {warning.message}", file=sys.stderr)
     if args.tool is None:
         print(
-            f"ok  {policy.name} v{policy.version}, {len(policy.rules)} rules, "
+            f"ok  {_plain(policy.name)} v{policy.version}, {len(policy.rules)} rules, "
             f"default {policy.default}, auto-approve up to {policy.max_auto_approve.name}"
         )
         return 0

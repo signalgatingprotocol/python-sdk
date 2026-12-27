@@ -68,13 +68,6 @@ class Policy:
         return None
 
 
-def _parse_risk_levels(raw: Any) -> tuple[RiskLevel, ...]:
-    if not raw:
-        return ()
-    names = [raw] if isinstance(raw, str) else list(raw)
-    return tuple(_risk_level(name) for name in names)
-
-
 def _risk_level(name: Any) -> RiskLevel:
     try:
         return RiskLevel[str(name).upper()]
@@ -87,16 +80,28 @@ def _reject_unknown_keys(where: str, data: Any, known: set[str]) -> None:
     """A misspelled key must not quietly widen what a rule matches."""
     if not isinstance(data, dict):
         raise ValueError(f"{where} must be a mapping")
-    unknown = sorted(str(key) for key in data.keys() - known)
+    unknown = sorted(_plain(str(key)) for key in data.keys() - known)
     if unknown:
         raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
 
 
-def _names(where: str, raw: Any) -> tuple[str, ...]:
-    names = raw if isinstance(raw, list) else [raw] if raw else []
+def _plain(text: str) -> str:
+    """Text from a file, safe to show in a terminal."""
+    shown = text if text.isprintable() else ascii(text)[1:-1]
+    return shown if len(shown) <= 40 else shown[:37] + "..."
+
+
+def _names(where: str, match: dict[str, Any], key: str) -> tuple[str, ...]:
+    """The names a rule matches. Only leaving the key out matches everything."""
+    if key not in match:
+        return ()
+    names = match[key] if isinstance(match[key], list) else [match[key]]
+    if not names:
+        raise ValueError(f"{where} {key} is empty; leave it out to match everything")
     for name in names:
-        if not isinstance(name, str):  # YAML reads a bare on, off, yes or no as a boolean.
-            raise ValueError(f"{where} must be names, got {name!r}; quote it")
+        # YAML reads a bare on, off, yes or no as a boolean, and nothing at all as None.
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{where} {key} must be names, got {name!r}; quote them")
     return tuple(names)
 
 
@@ -146,15 +151,15 @@ def load_policy_from_dict(data: dict[str, Any]) -> Policy:
         _reject_unknown_keys(
             where, raw_rule, {"match", "allow", "deny", "require_approval", "approver"}
         )
-        match = raw_rule.get("match") or {}
+        match = raw_rule.get("match", {})
         _reject_unknown_keys(f"{where} match", match, {"tools", "agents", "risk"})
         action = _action(where, raw_rule)
         approver = raw_rule.get("approver", "") if action == "require_approval" else ""
         rules.append(
             PolicyRule(
-                tool_patterns=_names(f"{where} tools", match.get("tools")),
-                agent_patterns=_names(f"{where} agents", match.get("agents")),
-                risk_levels=_parse_risk_levels(match.get("risk")),
+                tool_patterns=_names(where, match, "tools"),
+                agent_patterns=_names(where, match, "agents"),
+                risk_levels=tuple(map(_risk_level, _names(where, match, "risk"))),
                 action=action,
                 approver_name=str(approver),
             )

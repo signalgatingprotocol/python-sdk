@@ -171,6 +171,15 @@ def test_filter_judges_a_saved_log_by_its_own_clock() -> None:
     assert newest_first.stdout == lines(events[3], events[2], events[1])
 
 
+def test_text_from_a_file_cannot_drive_the_terminal(policy: Path) -> None:
+    completed = run("filter", "--min-priority", 7, stdin=lines({"\x1b[2J": 1, "a" * 99: 1}))
+    assert "\x1b" not in completed.stderr
+    assert completed.stderr.splitlines()[0].endswith(f"found \\x1b[2J, {'a' * 37}...")
+
+    policy.write_text(POLICY.replace("name: support", 'name: "\\e[2J"'))
+    assert "\x1b" not in run("policy", policy).stdout
+
+
 def test_filter_says_a_repeated_problem_once() -> None:
     completed = run("filter", "--min-priority", 7, stdin=lines(*[{"level": 9}] * 500))
     assert completed.returncode == 1
@@ -295,6 +304,12 @@ def test_policy_prints_what_the_engine_decides(
         (("allow: true", "allow: true\n    deny: true"), "rule 1 sets both allow and deny"),
         (("    allow: true\n", ""), "rule 1 needs one of allow, deny or require_approval"),
         (('["read_*"]', "[on]"), "rule 1 tools must be names, got True"),
+        (('["read_*"]', "no"), "rule 1 tools must be names, got False"),
+        (('["read_*"]', ""), "rule 1 tools must be names, got None"),
+        (('["read_*"]', "[]"), "rule 1 tools is empty; leave it out to match everything"),
+        (("{tools: [\"read_*\"]}", "{risk: []}"), "rule 1 risk is empty"),
+        (("{tools: [\"read_*\"]}", ""), "rule 1 match must be a mapping"),
+        (("name: support", '"\\e[2J": x'), "policy has unknown keys: \\x1b[2J"),
         (("default: deny", "version: []"), "policy version must be a whole number, got []"),
         (("default: deny", "default: [deny"), "line 4, column 17: "),
     ],
