@@ -14,8 +14,8 @@ from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
 from signal_gating.agent import Agent, ToolCallSignal, ToolResultSignal, ToolSpec
-from signal_gating.errors import AgentError, ChannelClosed, MeshError
-from signal_gating.gate import Gate
+from signal_gating.errors import AgentError, ChannelClosed, ChannelFull, MeshError
+from signal_gating.gate import Gate, _collect_admitted, _forget
 from signal_gating.signal import Signal
 from signal_gating.tracing import Tracer
 
@@ -746,9 +746,12 @@ class Mesh:
                 )
             current = result
 
+        admitted: list[Callable[[], None]] = []
         if gate is not None:
-            gated = await gate.process(current)
+            with _collect_admitted(admitted):
+                gated = await gate.process(current)
             if gated is None:
+                _forget(admitted)
                 await self._record_event(
                     "edge_rejected",
                     current,
@@ -779,9 +782,22 @@ class Mesh:
                 )
             current = gated
 
-        sent = send(current)
-        if isawaitable(sent):
-            await sent
+        try:
+            sent = send(current)
+            if isawaitable(sent):
+                await sent
+        except ChannelFull:
+            _forget(admitted)
+            if receiver is None:
+                raise
+            raise ChannelFull(
+                f"Agent {target!r} is full: {receiver.inbox.pending} signals are waiting. "
+                "Put its gate on the connection so noise never queues, "
+                "or give it a larger buffer_size."
+            ) from None
+        except BaseException:
+            _forget(admitted)
+            raise
 
         self.tracer.record(
             trace_id=current.trace_id,
@@ -1276,11 +1292,16 @@ class Mesh:
 
         Returns the number of subscribers that accepted the signal after
         interception. Blocked or closed subscribers do not abort delivery to
-        the remaining subscribers.
+        the remaining subscribers. If one cannot take the signal, the others
+        still get it, and then the first error is raised.
         This is fire-and-forget. The signal is sent to each subscriber's
         inbox without waiting for processing.
 
             count = await mesh.publish("events", AlertSignal(message="alert"))
+
+        Raises:
+            MeshError: If the topic does not exist.
+            ChannelFull: If a subscriber's inbox is full.
         """
         if topic not in self._topics:
             raise MeshError(f"Topic '{topic}' does not exist")
@@ -1288,6 +1309,7 @@ class Mesh:
         # mutate the list we are iterating.
         subscribers = list(self._topics[topic])
         delivered = 0
+        failure: Exception | None = None
         for subscriber in subscribers:
             if subscriber.inbox.closed:
                 # A stopped subscriber must not abort the broadcast for the
@@ -1322,8 +1344,16 @@ class Mesh:
                     subscriber.name,
                 )
                 continue
+            except Exception as error:
+                if failure is None:
+                    failure = error
+                else:
+                    logger.error("publish('%s') could not deliver a signal: %s", topic, error)
+                continue
             if outcome.delivered:
                 delivered += 1
+        if failure is not None:
+            raise failure
         return delivered
 
     def list_topics(self) -> dict[str, list[str]]:

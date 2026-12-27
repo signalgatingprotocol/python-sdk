@@ -17,7 +17,7 @@ from uuid import uuid4
 from signal_gating._immutable import deep_thaw
 from signal_gating.channel import Channel, PriorityChannel
 from signal_gating.errors import AgentError
-from signal_gating.gate import Gate, _release_caller
+from signal_gating.gate import Gate, _collect_admitted, _forget, _release_caller
 from signal_gating.security.risk import RiskLevel
 from signal_gating.signal import Signal
 from signal_gating.tracing import Tracer
@@ -206,8 +206,8 @@ class DeadLetterQueue:
         self._entries.append(entry)
         self._signals.append(signal)
         if len(self._entries) > self._max_size:
-            self._entries = self._entries[-self._max_size :]
-            self._signals = self._signals[-self._max_size :]
+            del self._entries[: -self._max_size]
+            del self._signals[: -self._max_size]
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -296,8 +296,8 @@ class DeadLetterQueue:
                 self._signals.append(signal)
                 loaded += 1
         if len(self._entries) > self._max_size:
-            self._entries = self._entries[-self._max_size :]
-            self._signals = self._signals[-self._max_size :]
+            del self._entries[: -self._max_size]
+            del self._signals[: -self._max_size]
         return loaded
 
     def clear(self) -> None:
@@ -618,7 +618,11 @@ class Agent:
         """Emit a signal to all connected downstream agents.
 
         With no connections the signal goes nowhere, and the first time that
-        happens is logged as a warning.
+        happens is logged as a warning. If one agent cannot take the signal, the
+        others still get it, and then the first error is raised.
+
+        Raises:
+            ChannelFull: If a downstream agent's inbox is full.
         """
         if not self._outbox and not self._warned_unconnected:
             self._warned_unconnected = True
@@ -632,8 +636,17 @@ class Agent:
         # Snapshot the outbox: connect/disconnect can mutate it concurrently
         # (e.g. while we're awaiting a slow downstream send). Iterating the
         # live list would skip or double-deliver entries.
+        failure: Exception | None = None
         for send_fn in tuple(self._outbox):
-            await send_fn(tagged)
+            try:
+                await send_fn(tagged)
+            except Exception as error:
+                if failure is None:
+                    failure = error
+                else:
+                    logger.error("Agent '%s' could not deliver a signal: %s", self.name, error)
+        if failure is not None:
+            raise failure
 
     async def emit_many(self, signals: list[Signal]) -> None:
         """Emit multiple signals concurrently.
@@ -768,19 +781,27 @@ class Agent:
     async def _process(self, signal: Signal) -> None:
         """Gate one signal, then dispatch it if every gate passes it."""
         start = time.monotonic()
-        gated = await self._apply_gates(signal)
-        if gated is None:
-            return
-
-        self._processed_count += 1
-        # Only gates may release the loop; a handler's own waits must not.
-        _release_caller.set(None)
-        async with self._dispatch_lock:
-            try:
-                await self._dispatch(gated)
-            except Exception as e:
-                await self._record_failure(gated, "handler_error", e)
+        admitted: list[Callable[[], None]] = []
+        handled = False
+        try:
+            with _collect_admitted(admitted):
+                gated = await self._apply_gates(signal)
+            if gated is None:
                 return
+
+            self._processed_count += 1
+            # Only gates may release the loop; a handler's own waits must not.
+            _release_caller.set(None)
+            async with self._dispatch_lock:
+                try:
+                    await self._dispatch(gated)
+                except Exception as e:
+                    await self._record_failure(gated, "handler_error", e)
+                    return
+            handled = True
+        finally:
+            if not handled:
+                _forget(admitted)
 
         self._trace(signal, "dispatch", "processed", start)
 

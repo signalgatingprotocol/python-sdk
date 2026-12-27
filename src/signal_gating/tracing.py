@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import import_module
@@ -156,13 +157,13 @@ class Tracer:
         max_spans: int = 10000,
         sinks: list[SpanSink] | None = None,
     ):
-        self._spans: list[Span] = []
+        self._spans: deque[Span] = deque()
         self._max_spans = max_spans
         self._sinks: list[SpanSink] = list(sinks or [])
         self._sink_errors = 0
         # Indexed lookups for O(1) access
-        self._by_trace: dict[str, list[Span]] = {}
-        self._by_agent: dict[str, list[Span]] = {}
+        self._by_trace: dict[str, deque[Span]] = {}
+        self._by_agent: dict[str, deque[Span]] = {}
 
     def record(
         self,
@@ -185,8 +186,8 @@ class Tracer:
             metadata=metadata,
         )
         self._spans.append(span)
-        self._by_trace.setdefault(trace_id, []).append(span)
-        self._by_agent.setdefault(agent, []).append(span)
+        self._by_trace.setdefault(trace_id, deque()).append(span)
+        self._by_agent.setdefault(agent, deque()).append(span)
         if len(self._spans) > self._max_spans:
             self._evict()
         self._publish(span)
@@ -234,13 +235,12 @@ class Tracer:
                 logger.warning("Tracer sink failed", exc_info=True)
 
     def _evict(self) -> None:
-        """Evict oldest spans to stay within max_spans, rebuilding indexes."""
-        self._spans = self._spans[-self._max_spans :]
-        self._by_trace.clear()
-        self._by_agent.clear()
-        for span in self._spans:
-            self._by_trace.setdefault(span.trace_id, []).append(span)
-            self._by_agent.setdefault(span.agent, []).append(span)
+        """Drop the oldest span. It is also the oldest of its trace and its agent."""
+        span = self._spans.popleft()
+        for index, key in ((self._by_trace, span.trace_id), (self._by_agent, span.agent)):
+            index[key].popleft()
+            if not index[key]:
+                del index[key]
 
     def get_trace(self, trace_id: str) -> list[Span]:
         """Get all spans for a given trace ID. O(1) lookup."""

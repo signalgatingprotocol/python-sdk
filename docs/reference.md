@@ -483,6 +483,15 @@ await channel.send_wait(signal)   # Blocks until space is available
 channel = PriorityChannel(Signal, buffer_size=1000)
 ```
 
+An agent's inbox holds 1,000 signals unless you set `buffer_size`, and its gates run
+only when it gets to a signal. While it is busy, noise can fill the inbox and the next
+signal is refused with `ChannelFull`. Put the gate on the connection and noise never
+queues:
+
+```python
+mesh.connect(source, on_call, gate=Gate.by_priority(7))
+```
+
 ### Tracing
 
 Signal flow observability, in memory by default and exportable when you need to
