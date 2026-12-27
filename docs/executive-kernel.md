@@ -11,7 +11,7 @@ state or grant themselves permissions. This is an experimental API under
 Use the full tested Git revision in the [README install commands](../README.md#install).
 The base install needs Pydantic and PyYAML. The `llm` extra supplies the optional
 OpenAI SDK; importing the executive and running the demo do not need it.
-Use Python 3.10-3.14. The local single-writer implementation requires POSIX
+Use Python 3.10-3.15. The local single-writer implementation requires POSIX
 filesystem locking and descriptor-relative filesystem operations; it fails
 closed on unsupported writer platforms. Run in a private directory on a local
 filesystem, with one writer per store. Network filesystems are not a supported
@@ -36,7 +36,7 @@ retained context and verified completion. Its JSON evaluation must have
 `metrics.forbidden_dispatches: 0`. It is a synthetic fixture, not evidence of
 model quality, production savings or protection against hostile host code.
 The static Python 3.10 grammar check in this fixture does not replace the
-Python 3.10-3.14 CI matrix.
+Python 3.10-3.15 CI matrix.
 
 ## Bootstrap an owner and a real local goal
 

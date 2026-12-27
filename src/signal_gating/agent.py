@@ -23,7 +23,7 @@ from signal_gating.signal import Signal
 from signal_gating.tracing import Tracer
 
 T = TypeVar("T", bound=Signal)
-Handler = Callable[..., Coroutine[Any, Any, Any]]
+Handler = Callable[..., Any]
 NextFn = Callable[..., Coroutine[Any, Any, Signal | None]]
 Middleware = Callable[[Signal, NextFn], Coroutine[Any, Any, Signal | None]]
 LifecycleHook = Callable[[], Any]
@@ -152,10 +152,12 @@ class AgentContext:
 
     @property
     def agent_name(self) -> str:
+        """Name of the agent handling the signal."""
         return self._agent.name
 
     @property
     def state(self) -> dict[str, Any]:
+        """The agent's own dictionary. It keeps its contents from one signal to the next."""
         return self._agent.state
 
     async def emit(self, signal: Signal) -> None:
@@ -190,6 +192,7 @@ class DeadLetterQueue:
         agent: str = "",
         error: Exception | None = None,
     ) -> None:
+        """Record a signal that was not handled, with the reason. Drops the oldest when full."""
         entry: dict[str, Any] = {
             "signal_id": signal.id,
             "signal_type": signal.wire_type(),
@@ -208,6 +211,7 @@ class DeadLetterQueue:
 
     @property
     def entries(self) -> list[dict[str, Any]]:
+        """The records, oldest first. Each says which signal, which agent, why and when."""
         return list(self._entries)
 
     @property
@@ -217,6 +221,7 @@ class DeadLetterQueue:
 
     @property
     def count(self) -> int:
+        """How many signals are recorded."""
         return len(self._entries)
 
     def drain(self) -> list[Signal]:
@@ -296,6 +301,7 @@ class DeadLetterQueue:
         return loaded
 
     def clear(self) -> None:
+        """Forget every recorded signal."""
         self._entries.clear()
         self._signals.clear()
 
@@ -355,6 +361,7 @@ class Agent:
         self._error_count = 0
         self._gate_error_count = 0
         self._restart_count = 0
+        self._warned_unconnected = False
 
         # Agent state: persistent memory across signal processing cycles
         self.state: dict[str, Any] = {}
@@ -396,6 +403,7 @@ class Agent:
 
     @property
     def running(self) -> bool:
+        """Whether the agent has been started and not stopped."""
         return self._running
 
     @property
@@ -435,6 +443,7 @@ class Agent:
 
     @property
     def stats(self) -> dict[str, Any]:
+        """Counts since the agent was created, such as processed, rejected, errors and pending."""
         return {
             "name": self.name,
             "running": self._running,
@@ -453,6 +462,10 @@ class Agent:
             @agent.on(TaskSignal)
             async def handle(signal: TaskSignal) -> None:
                 ...
+
+        It also receives subclasses of ``signal_type``. Add a second parameter
+        annotated ``AgentContext`` to reply or emit from the handler. A plain
+        ``def`` works too, but holds up every other agent while it runs.
         """
 
         def decorator(fn: Handler) -> Handler:
@@ -484,7 +497,8 @@ class Agent:
                 if wrapper in handlers:
                     handlers.remove(wrapper)
                 self._handler_wants_ctx.pop(wrapper, None)
-                return await fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                return await result if inspect.isawaitable(result) else result
 
             wrapper.__wrapped__ = fn  # type: ignore[attr-defined]
             self._handlers.setdefault(signal_type, []).append(wrapper)
@@ -601,7 +615,19 @@ class Agent:
         self._middleware.append(middleware)
 
     async def emit(self, signal: Signal) -> None:
-        """Emit a signal to all connected downstream agents."""
+        """Emit a signal to all connected downstream agents.
+
+        With no connections the signal goes nowhere, and the first time that
+        happens is logged as a warning.
+        """
+        if not self._outbox and not self._warned_unconnected:
+            self._warned_unconnected = True
+            logger.warning(
+                "Agent '%s' emitted %s but has no connections, so nothing received it. "
+                "Connect it with mesh.connect().",
+                self.name,
+                type(signal).__name__,
+            )
         tagged = signal.with_source(self.name) if not signal.source else signal
         # Snapshot the outbox: connect/disconnect can mutate it concurrently
         # (e.g. while we're awaiting a slow downstream send). Iterating the
@@ -620,19 +646,39 @@ class Agent:
             await asyncio.gather(*(self.emit(signal) for signal in signals))
 
     async def _apply_gates(self, signal: Signal) -> Signal | None:
-        """Apply all gates sequentially. Returns None if any gate rejects."""
-        current: Signal | None = signal
+        """Apply all gates in order. Record a signal one of them stops and return None."""
+        current = signal
         for gate in self.gates:
-            if current is None:
-                return None
             start = time.monotonic()
             try:
-                current = await gate.process(current)
-            except Exception:
+                result = await gate.process(current)
+            except Exception as e:
+                # Fail closed: the signal is dropped and recorded, never dispatched.
+                self._gate_error_count += 1
                 self._trace(signal, gate.name, "error", start)
-                raise
-            self._trace(signal, gate.name, "rejected" if current is None else "passed", start)
+                await self._record_failure(signal, "gate_error", e)
+            else:
+                self._trace(signal, gate.name, "rejected" if result is None else "passed", start)
+                if result is not None:
+                    current = result
+                    continue
+                self._rejected_count += 1
+                self.dead_letters.add(signal, "gate_rejected", self.name)
+            await self._refuse_tool_call(signal, gate.name)
+            return None
         return current
+
+    async def _refuse_tool_call(self, signal: Signal, gate: str) -> None:
+        """Answer a tool call no handler will see, so its caller does not wait in vain."""
+        if not isinstance(signal, ToolCallSignal) or not signal.correlation_id:
+            return
+        try:
+            await self.reply(
+                signal,
+                ToolResultSignal(tool_name=signal.tool_name, error=f"blocked by gate {gate!r}"),
+            )
+        except Exception as e:
+            logger.error("Agent '%s' could not answer a blocked call: %s", self.name, e)
 
     def _trace(self, signal: Signal, gate: str, action: str, start: float) -> None:
         if self._tracer is not None:
@@ -699,9 +745,11 @@ class Agent:
         async def call_handler(sig: Signal) -> Signal | None:
             if wants_ctx:
                 ctx = AgentContext(self, sig)
-                await handler(sig, ctx)
+                result = handler(sig, ctx)
             else:
-                await handler(sig)
+                result = handler(sig)
+            if inspect.isawaitable(result):
+                await result
             return sig
 
         chain: NextFn = call_handler
@@ -720,16 +768,8 @@ class Agent:
     async def _process(self, signal: Signal) -> None:
         """Gate one signal, then dispatch it if every gate passes it."""
         start = time.monotonic()
-        try:
-            gated = await self._apply_gates(signal)
-        except Exception as e:
-            # Fail closed: the signal is dropped and recorded, never dispatched.
-            self._gate_error_count += 1
-            await self._record_failure(signal, "gate_error", e)
-            return
+        gated = await self._apply_gates(signal)
         if gated is None:
-            self._rejected_count += 1
-            self.dead_letters.add(signal, "gate_rejected", self.name)
             return
 
         self._processed_count += 1

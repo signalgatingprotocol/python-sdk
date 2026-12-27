@@ -43,10 +43,12 @@ class Channel(Generic[T]):
 
     @property
     def closed(self) -> bool:
+        """Whether the channel has been closed. A closed channel accepts no more signals."""
         return self._closed
 
     @property
     def pending(self) -> int:
+        """How many signals are waiting to be received."""
         return self._queue.qsize()
 
     async def send(self, signal: T) -> None:
@@ -224,10 +226,12 @@ class PriorityChannel(Generic[T]):
 
     @property
     def closed(self) -> bool:
+        """Whether the channel has been closed. A closed channel accepts no more signals."""
         return self._closed
 
     @property
     def pending(self) -> int:
+        """How many signals are waiting to be received."""
         return len(self._heap)
 
     async def send(self, signal: T) -> None:

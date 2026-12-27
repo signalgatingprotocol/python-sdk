@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 
 class Decision(str, Enum):
+    """What a policy decided about a tool call."""
+
     ALLOW = "allow"
     DENY = "deny"
     REQUIRE_APPROVAL = "require_approval"
@@ -58,6 +60,8 @@ Approver = Callable[[ApprovalRequest], bool]
 
 @dataclass(slots=True)
 class AuditRecord:
+    """One decision, as kept in ``PolicyEngine.records`` and written to the audit file."""
+
     timestamp: float
     tool_name: str
     agent_name: str
@@ -208,6 +212,7 @@ class PolicyEngine:
 
     @property
     def records(self) -> list[AuditRecord]:
+        """Every decision so far, oldest first."""
         return list(self._records)
 
     def denial_rate(self) -> float:
