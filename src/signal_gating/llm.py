@@ -7,10 +7,14 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any, Protocol, cast
 
-from signal_gating.agent import Agent, ToolSpec
+from signal_gating.agent import Agent, ToolSpec, _validate_tool_arguments
 from signal_gating.errors import AgentError
 from signal_gating.mesh import Mesh
 from signal_gating.signal import Signal
+
+
+class _ModelMistake(AgentError):  # noqa: N818
+    """The model asked for something it cannot have. The tool did not run."""
 
 
 class Message(Signal):
@@ -246,20 +250,24 @@ class MeshToolProvider:
         """Run an allowed tool through the mesh and return its result.
 
         Raises:
-            AgentError: If the tool is not allowed, fails, or is blocked by a gate.
+            AgentError: If the tool is not allowed, gets the wrong arguments, fails,
+                or is blocked by a gate.
         """
         index = self._index()
         if name not in index:
             if self._allow is None:
-                raise AgentError("MeshToolProvider", f"unknown tool {name!r}")
+                raise _ModelMistake("MeshToolProvider", f"unknown tool {name!r}")
             if not any(name in allowed_names for allowed_names in self._allow.values()):
-                raise AgentError(
+                raise _ModelMistake(
                     "MeshToolProvider", f"tool {name!r} is not allowed by this provider"
                 )
             raise AgentError(
                 "MeshToolProvider", f"allowed tool {name!r} is no longer available"
             )
         owner, spec = index[name]
+        problem = _validate_tool_arguments(spec, arguments)
+        if problem:
+            raise _ModelMistake(owner, f"tool {name!r}: {problem}")
         return await self._mesh._call_tool(
             owner,
             name,
@@ -333,6 +341,7 @@ class LLMAgent(Agent):
 
         schemas = self._tool_provider.tool_schemas() if self._tool_provider is not None else None
         rounds = self._max_tool_rounds if self._tool_provider is not None else 1
+        mistake = ""
 
         for _ in range(rounds):
             call_kwargs = dict(extra)
@@ -354,7 +363,7 @@ class LLMAgent(Agent):
             tool_calls = msg.tool_calls if schemas is not None else None
 
             if tool_calls:
-                assert self._tool_provider is not None  # narrow for type-checkers
+                mistake = ""
                 messages.append(
                     {
                         "role": "assistant",
@@ -374,18 +383,11 @@ class LLMAgent(Agent):
                 )
                 for tc in tool_calls:
                     try:
-                        args = json.loads(tc.function.arguments or "{}")
-                    except json.JSONDecodeError as e:
-                        raise AgentError(
-                            self.name,
-                            f"invalid JSON arguments for tool {tc.function.name!r}: {e.msg}",
-                        ) from e
-                    if not isinstance(args, dict):
-                        raise AgentError(
-                            self.name,
-                            f"tool {tc.function.name!r} arguments must decode to an object",
-                        )
-                    result = await self._tool_provider.call_tool(tc.function.name, args)
+                        result = await self._call_tool(tc.function.name, tc.function.arguments)
+                    except _ModelMistake as error:
+                        # Tell the model, so one slip does not waste the calls already paid for.
+                        mistake = str(error)
+                        result = {"error": mistake}
                     messages.append(
                         {
                             "role": "tool",
@@ -404,8 +406,22 @@ class LLMAgent(Agent):
             return
 
         raise AgentError(
-            self.name, f"exceeded max_tool_rounds ({self._max_tool_rounds})"
+            self.name,
+            f"exceeded max_tool_rounds ({self._max_tool_rounds})"
+            + (f"; the last tool call was wrong: {mistake}" if mistake else ""),
         )
+
+    async def _call_tool(self, name: str, arguments: str) -> Any:
+        assert self._tool_provider is not None  # narrow for type-checkers
+        try:
+            args = json.loads(arguments or "{}")
+        except json.JSONDecodeError as e:
+            raise _ModelMistake(
+                self.name, f"invalid JSON arguments for tool {name!r}: {e.msg}"
+            ) from e
+        if not isinstance(args, dict):
+            raise _ModelMistake(self.name, f"tool {name!r} arguments must decode to an object")
+        return await self._tool_provider.call_tool(name, args)
 
     def _default_build(self, signal: Signal, text: str) -> Signal:
         return cast(

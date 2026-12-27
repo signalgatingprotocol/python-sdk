@@ -658,7 +658,9 @@ class Agent:
         if signals:
             await asyncio.gather(*(self.emit(signal) for signal in signals))
 
-    async def _apply_gates(self, signal: Signal) -> Signal | None:
+    async def _apply_gates(
+        self, signal: Signal, admitted: list[Callable[[], None]]
+    ) -> Signal | None:
         """Apply all gates in order. Record a signal one of them stops and return None."""
         current = signal
         for gate in self.gates:
@@ -669,6 +671,7 @@ class Agent:
                 # Fail closed: the signal is dropped and recorded, never dispatched.
                 self._gate_error_count += 1
                 self._trace(signal, gate.name, "error", start)
+                _forget(admitted)
                 await self._record_failure(signal, "gate_error", e)
             else:
                 self._trace(signal, gate.name, "rejected" if result is None else "passed", start)
@@ -782,26 +785,23 @@ class Agent:
         """Gate one signal, then dispatch it if every gate passes it."""
         start = time.monotonic()
         admitted: list[Callable[[], None]] = []
-        handled = False
-        try:
-            with _collect_admitted(admitted):
-                gated = await self._apply_gates(signal)
-            if gated is None:
-                return
+        with _collect_admitted(admitted):
+            gated = await self._apply_gates(signal, admitted)
+        if gated is None:
+            return
 
-            self._processed_count += 1
-            # Only gates may release the loop; a handler's own waits must not.
-            _release_caller.set(None)
-            async with self._dispatch_lock:
-                try:
-                    await self._dispatch(gated)
-                except Exception as e:
-                    await self._record_failure(gated, "handler_error", e)
-                    return
-            handled = True
-        finally:
-            if not handled:
+        self._processed_count += 1
+        # Only gates may release the loop; a handler's own waits must not.
+        _release_caller.set(None)
+        async with self._dispatch_lock:
+            try:
+                await self._dispatch(gated)
+            except BaseException as e:
                 _forget(admitted)
+                if not isinstance(e, Exception):
+                    raise
+                await self._record_failure(gated, "handler_error", e)
+                return
 
         self._trace(signal, "dispatch", "processed", start)
 

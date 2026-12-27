@@ -72,14 +72,60 @@ async def test_an_alert_sent_again_after_a_failure_is_handled_once() -> None:
     assert worker.handled == ["payments"]
 
 
-async def test_a_signal_a_later_gate_stops_is_not_remembered() -> None:
-    open_ = False
-    worker = Worker(Gate.deduplicate(60), Gate.filter(lambda _: open_, name="switch"))
+async def test_a_signal_a_later_gate_failed_on_is_not_remembered() -> None:
+    broken = True
+
+    def lookup(signal: Signal) -> Signal:
+        if broken:
+            raise RuntimeError("lookup is down")
+        return signal
+
+    worker = Worker(Gate.deduplicate(60), Gate.transform(lookup, name="lookup"))
     worker.up = True
     async with Mesh([worker]) as mesh:
         await _send(mesh, worker, [Alert(service="payments")])
-        open_ = True
+        broken = False
         await _send(mesh, worker, [Alert(service="payments"), Alert(service="payments")])
+    assert worker.handled == ["payments"]
+
+
+@pytest.mark.parametrize("chain", [True, False], ids=["one-gate", "two-gates"])
+async def test_repeats_stay_out_of_a_batch(chain: bool) -> None:
+    """A batch returns None while it collects. That is not a failure."""
+    dedup, batch = Gate.deduplicate(60), Gate.batch(3)
+    agent = Agent("worker", gates=[dedup >> batch] if chain else [dedup, batch])
+    sizes: list[int] = []
+
+    @agent.on(Signal)
+    async def handle(signal: Signal) -> None:
+        sizes.append(len(signal.metadata["batch"]))
+
+    async with Mesh([agent]) as mesh:
+        names = ["payments", "payments", "payments", "login", "login", "queue"]
+        await _send(mesh, agent, [Alert(service=name) for name in names])
+        rejected = [entry["reason"] for entry in agent.dead_letters.entries]
+    assert sizes == [3]
+    assert len(rejected) == 5  # Two collected and three repeats.
+
+
+async def test_a_signal_a_connection_gate_failed_on_is_not_remembered() -> None:
+    sender, worker = Agent("sender"), Worker()
+    worker.up = broken = True
+
+    def lookup(signal: Signal) -> Signal:
+        if broken:
+            raise RuntimeError("lookup is down")
+        return signal
+
+    mesh = Mesh([sender, worker])
+    mesh.connect(sender, worker, gate=Gate.deduplicate(60) >> Gate.transform(lookup))
+    async with mesh:
+        with pytest.raises(RuntimeError, match="lookup is down"):
+            await sender.emit(Alert(service="payments"))
+        broken = False
+        for _ in range(2):
+            await sender.emit(Alert(service="payments"))
+        await asyncio.wait_for(mesh.wait_idle(), 5)
     assert worker.handled == ["payments"]
 
 

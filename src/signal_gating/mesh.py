@@ -748,10 +748,13 @@ class Mesh:
 
         admitted: list[Callable[[], None]] = []
         if gate is not None:
-            with _collect_admitted(admitted):
-                gated = await gate.process(current)
-            if gated is None:
+            try:
+                with _collect_admitted(admitted):
+                    gated = await gate.process(current)
+            except BaseException:
                 _forget(admitted)
+                raise
+            if gated is None:
                 await self._record_event(
                     "edge_rejected",
                     current,

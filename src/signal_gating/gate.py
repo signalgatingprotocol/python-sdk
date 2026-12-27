@@ -41,7 +41,9 @@ def _release() -> None:
 
 
 # Set by a caller while a signal is in its gates. A gate that remembers the signals
-# it admits adds a way to forget this one, for when nothing handles it after all.
+# it admits adds a way to forget this one, for when the caller fails to handle it.
+# A signal a later gate stops is not a failure: that gate may be keeping it, as in
+# ``Gate.batch``.
 _admitted: ContextVar[list[Callable[[], None]] | None] = ContextVar(
     "signal_gating_admitted", default=None
 )
@@ -342,10 +344,9 @@ class Gate:
         from ``id``, ``timestamp`` and ``trace_id``. The window runs from when
         the first one reached the gate, and a dropped repeat does not extend it.
 
-        In an agent, a repeat is dropped only if the first one was handled. If a
-        later gate stopped it or its handler raised, the next one gets a try, so
-        failed work can be sent again or replayed. On a connection, reaching the
-        next agent is enough.
+        A signal that fails is not remembered. If a later gate or the handler
+        raises, the next one gets a try, so failed work can be sent again or
+        replayed. On a connection, a signal fails if the agent cannot take it.
 
         Raises:
             ValueError: If ``window`` is negative or not a number.

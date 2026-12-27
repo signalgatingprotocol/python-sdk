@@ -568,7 +568,10 @@ mesh.add(planner)
 # planner can now call analyst.analyze before emitting its result.
 ```
 
-The loop is bounded by `max_tool_rounds` (default 4).
+The loop is bounded by `max_tool_rounds` (default 4). If the model asks for a tool it
+may not use, or gets the arguments wrong, the tool does not run and the model is told,
+so it can try again. If a tool fails, the run stops and the signal goes to the
+dead-letter queue. The tool's error is not sent to the model.
 
 #### LLM tool security
 
