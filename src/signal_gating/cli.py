@@ -233,16 +233,15 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return its exit code."""
     args = _parser().parse_args(argv)
-    code: int = 0
     try:
-        code = args.run(args)
+        code: int = args.run(args)
         sys.stdout.flush()
         return code
     except BrokenPipeError:
-        # The reader left, as in `| head`. Keep the interpreter's own flush quiet,
-        # and keep the code of a decision that was already made.
+        # The reader left, as in `| head`. Keep the interpreter's own flush quiet and
+        # exit as a shell reports SIGPIPE, so an unread denial never looks like success.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return code
+        return 141
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, yaml.YAMLError) as error:

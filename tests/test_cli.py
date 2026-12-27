@@ -126,10 +126,14 @@ def test_filter_survives_an_event_it_cannot_compare(bad: str) -> None:
     assert "Traceback" not in completed.stderr
 
 
-def test_a_reader_that_leaves_does_not_turn_a_denial_into_success(policy: Path) -> None:
-    command = f"set -o pipefail; {sys.executable} -m signal_gating.cli policy {policy} x | true"
-    codes = {subprocess.run(["bash", "-c", command], check=False).returncode for _ in range(5)}
-    assert codes == {1}
+@pytest.mark.parametrize("flags", ["", "-u"], ids=["buffered", "unbuffered"])
+def test_an_unread_denial_never_looks_like_success(policy: Path, flags: str) -> None:
+    command = f"{sys.executable} {flags} -m signal_gating.cli policy {policy} x | true"
+    completed = subprocess.run(
+        ["bash", "-c", f"set -o pipefail; {command}"], check=False, capture_output=True, text=True
+    )
+    assert completed.returncode in (1, 141)  # 1 if the denial was written before the reader left.
+    assert completed.stderr == ""
 
 
 def test_filter_reads_priority_from_any_field() -> None:
