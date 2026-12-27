@@ -5,6 +5,7 @@ install, the quick start and the runnable proof. This page covers every module,
 from the stable core to the experimental executive kernel.
 
 - [Stable core](#stable-core)
+- [Command line](#command-line): demo, filter, policy
 - [Core primitives](#core-primitives): Signal, Gate, Agent, Mesh, tool calls,
   pipelines, channels, tracing, LLM agents, improvement loops, trajectories,
   wire format, teams, scripted workflows
@@ -33,6 +34,50 @@ from signal_gating.core import (
 Package-root imports remain compatible throughout `0.1.x`. Pools, teams,
 scripts, LLM helpers, task boards, and improvement loops are alpha modules;
 their APIs may change before `1.0`.
+
+## Command line
+
+`signal-gating` tries gates and policies without writing Python.
+
+| Command | What it does | Exit code |
+| --- | --- | --- |
+| `signal-gating demo` | Runs twelve alerts through two gates and checks the result. | 0 pass, 1 fail |
+| `signal-gating filter [FILE]` | Prints the events the gates admit. | 0 done, 1 a line could not be read |
+| `signal-gating policy FILE [TOOL]` | Checks a policy file, or prints its decision for a tool. | 0 valid or allowed, 1 anything else |
+
+A mistake in the command or a file that cannot be used exits 2 with one line on
+stderr.
+
+**filter** reads one JSON object per line from `FILE` or stdin. Priority runs
+first, then dedup.
+
+| Option | Meaning |
+| --- | --- |
+| `--min-priority N` | Drop events with a priority below `N`. |
+| `--priority-field NAME` | The field that holds the priority. Default `priority`. |
+| `--dedup SECONDS` | Drop repeats read within `SECONDS` of the first. |
+| `--key FIELD,...` | The fields that make two events the same. Default: all but `id`, `timestamp` and `trace_id`, as in `Gate.deduplicate`. |
+| `--explain` | Print a JSON verdict for every line instead of the admitted events. |
+
+The dedup window counts from when a line is read, not from a time inside the
+event, so a saved log is judged as if it arrived all at once. A line that is not
+a JSON object, or lacks a field a gate needs, is reported, not admitted, and the
+rest are still read.
+
+```bash
+tail -f alerts.jsonl | signal-gating filter --min-priority 7 --dedup 60 | ./page-on-call
+```
+
+**policy** uses the same engine as your agents. Pass `--risk` as you registered
+the tool; without it the tool counts as unregistered and is denied.
+
+```bash
+signal-gating policy policy.yaml
+signal-gating policy policy.yaml delete_account --risk destructive --agent support
+```
+
+A policy file with an unknown key or risk level is rejected, so a typo cannot
+widen a rule.
 
 ## Core Primitives
 

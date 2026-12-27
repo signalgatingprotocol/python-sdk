@@ -18,7 +18,7 @@ Nothing to install. [uv](https://docs.astral.sh/uv/) fetches the SDK and runs
 the demo in a throwaway environment:
 
 ```bash
-uvx --from git+https://github.com/signalgatingprotocol/python-sdk signal-gating-demo
+uvx --from git+https://github.com/signalgatingprotocol/python-sdk signal-gating demo
 ```
 
 ```text
@@ -50,6 +50,31 @@ it. Every other line names the gate that stopped the alert, read back from the
 SDK's own trace. `PASS` requires every count to match, and the command exits
 non-zero otherwise. This is a behavioral proof on a fixed fixture, not a
 throughput, token, latency or cost benchmark.
+
+## Try it on your own events
+
+`signal-gating filter` runs one JSON object per line through the same gates.
+Say `alerts.jsonl` holds a page, some noise, and the page again on retry:
+
+```json
+{"service": "checkout", "fingerprint": "payments-down", "priority": 9, "attempt": 1}
+{"service": "checkout", "fingerprint": "cpu-ok", "priority": 2}
+{"service": "checkout", "fingerprint": "payments-down", "priority": 9, "attempt": 2}
+```
+
+```bash
+signal-gating filter --min-priority 7 --dedup 60 --key service,fingerprint alerts.jsonl
+```
+
+```text
+{"service": "checkout", "fingerprint": "payments-down", "priority": 9, "attempt": 1}
+3 in, 1 admitted, 1 dropped by priority_filter, 1 dropped by dedup
+```
+
+Admitted lines go to stdout unchanged and the counts to stderr, so it fits in a
+pipe or behind `tail -f`. `--explain` prints a verdict for every line.
+`signal-gating policy policy.yaml` checks a tool policy file. See the
+[command line reference](docs/reference.md#command-line).
 
 ## Four primitives
 

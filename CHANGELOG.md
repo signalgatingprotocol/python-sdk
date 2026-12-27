@@ -8,6 +8,8 @@ documented stable core may still change during the `0.x` series.
 
 ### Fixed
 
+- A policy file with an unknown key or risk level is now rejected. A rule with a
+  misspelled `match` key, such as `tool` for `tools`, used to match every tool.
 - A gate that raises no longer takes the agent down. The signal was lost with no
   record and the agent restarted; after `max_restarts` such signals (three by
   default) the next one stopped the agent for good. The signal now goes to the
@@ -51,6 +53,10 @@ documented stable core may still change during the `0.x` series.
 
 ### Added
 
+- `signal-gating`, one command for the shell. `demo` runs the built-in proof,
+  `filter` runs your own JSON events through the priority and dedup gates, and
+  `policy` checks a tool policy file or prints its decision for one tool.
+  `signal-gating-demo` still works.
 - Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
 
 ## 0.1.0 - release candidate
