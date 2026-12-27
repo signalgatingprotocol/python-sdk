@@ -57,6 +57,14 @@ def test_readme_demo_output_matches_the_installed_demo() -> None:
     assert shown == [EXPECTED_OUTPUT]
 
 
-def test_readme_install_pins_a_full_commit() -> None:
-    pins = re.findall(r"python-sdk@([0-9a-f]+)", README.read_text(encoding="utf-8"))
-    assert pins and all(len(pin) == 40 for pin in pins)
+def test_readme_installs_the_published_package() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "pip install signal-gating\n" in text
+    assert "git+https" not in text
+
+
+def test_readme_links_work_on_pypi() -> None:
+    """PyPI shows this file on its own, so a link to a neighbor goes nowhere there."""
+    links = re.findall(r"\]\(([^)\s]+)", README.read_text(encoding="utf-8"))
+    assert links
+    assert [link for link in links if not link.startswith("https://")] == []
