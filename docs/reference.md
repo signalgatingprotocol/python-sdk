@@ -150,9 +150,21 @@ await worker.stop()
 await worker.start()  # Fresh inbox, preserved state and handlers
 ```
 
-**Supervision**: if an agent's processing loop crashes, supervision restarts it
-with exponential backoff. Handler exceptions are caught, sent to the dead-letter
-queue, and processing continues without consuming the restart budget:
+**Errors**: a gate or handler that raises costs one signal, never the agent. The
+signal goes to the dead-letter queue as `gate_error` or `handler_error` with the
+cause, `on_error` hooks run, and the next signal is processed. A gate error
+fails closed: the signal is dropped, not dispatched. The trace records the gate
+with the action `error`, and `agent.health()["error_rate"]` reaches 1.0 when a
+gate always raises.
+
+```python
+@worker.on_error
+async def report(signal: Signal, error: Exception) -> None:
+    print("failed:", signal.id, error)
+```
+
+**Supervision**: if an agent's processing loop itself crashes, supervision
+restarts it with exponential backoff:
 
 ```python
 worker = Agent("worker", max_restarts=5, restart_delay=1.0)

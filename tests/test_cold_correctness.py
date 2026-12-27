@@ -16,7 +16,6 @@ from signal_gating import (
     Agent,
     AgentContext,
     Channel,
-    Gate,
     Mesh,
     PriorityChannel,
     Signal,
@@ -136,15 +135,12 @@ async def test_agent_restart_after_max_restarts_exceeded():
     """The README promises restartable agents. Even after the supervisor
     gives up, the operator must be able to call start() again and recover."""
 
-    def explode(_sig: Signal) -> Signal | None:
-        raise RuntimeError("gate boom")
+    async def explode(_sig: Signal) -> None:
+        raise RuntimeError("loop boom")
 
-    agent = Agent(
-        "flaky",
-        max_restarts=1,
-        restart_delay=0.0,
-        gates=[Gate(explode, name="explode")],
-    )
+    agent = Agent("flaky", max_restarts=1, restart_delay=0.0)
+    process = agent._process
+    agent._process = explode  # type: ignore[method-assign]
 
     await agent.start()
     # Drive crashes until the supervisor gives up.
@@ -157,8 +153,8 @@ async def test_agent_restart_after_max_restarts_exceeded():
     assert agent._task is not None and agent._task.done()
     assert agent._restart_count > agent._max_restarts
 
-    # Operator fixes the bug (swaps to a passing gate) and restarts.
-    agent.gates = []
+    # Operator fixes the bug and restarts.
+    agent._process = process  # type: ignore[method-assign]
     successes: list[int] = []
 
     @agent.on(Ping)
