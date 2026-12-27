@@ -32,7 +32,7 @@ make check
 make package
 ```
 
-CI tests Python 3.10 through 3.14 and smoke-tests the built wheel. Automation
+CI tests Python 3.10 through 3.15 and smoke-tests the built wheel. Automation
 configuration and operating instructions are in `docs/automation.md`.
 `make smoke` builds and checks the distributions, installs the wheel, verifies
 its version, and runs the installed demo. Use a virtual environment for it.
