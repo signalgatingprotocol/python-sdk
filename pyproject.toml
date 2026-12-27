@@ -63,7 +63,7 @@ Issues = "https://github.com/signalgatingprotocol/python-sdk/issues"
 packages = ["src/signal_gating"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.superpowers"]
+exclude = ["/.superpowers", "/docs/superpowers", "/.github"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

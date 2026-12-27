@@ -20,7 +20,7 @@
 - "Never silently truncate a hard constraint."
 - "No configured approver means review remains pending."
 - "Do not claim exactly-once execution or blindly repeat a non-idempotent effect."
-- "In Preston's environment, outbound email is human-only and must never be queued or transmitted by this kernel."
+- "Outbound email is human-only and must never be queued or transmitted by this kernel."
 - "Live self-modification of grants, hard constraints, verification criteria, or budget ceilings is prohibited."
 - Python minimum remains `>=3.10`; existing CI covers 3.10-3.14. Keep exports in `signal_gating.executive`, not `core` or package-root exports.
 - Preserve unrelated changes, including untracked decision-routing files. No attribution in commits or PRs. No credential values in logs, fixtures, or git.
