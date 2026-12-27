@@ -5,7 +5,7 @@ PYTHON ?= python
 check:
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m mypy src/
-	$(PYTHON) -m pytest -q
+	$(PYTHON) -m pytest -q -m "slow or not slow"
 
 package:
 	$(PYTHON) -m build

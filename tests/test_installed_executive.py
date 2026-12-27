@@ -153,6 +153,7 @@ print(json.dumps({'entries': entries, 'legacy': core.__all__,
     assert not result.stderr
 
 
+@pytest.mark.slow
 def test_installed_demo_completes_and_restart_inspection_is_readonly(installed, tmp_path):
     demo = tmp_path / "demo"
     completed = invoke(installed, tmp_path, "demo", "--store", demo)

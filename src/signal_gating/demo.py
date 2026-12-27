@@ -18,6 +18,24 @@ class IncidentAlert(Signal):
 
 
 @dataclass(frozen=True, slots=True)
+class AlertDecision:
+    """What the gates did with one alert, read back from the trace."""
+
+    alert: IncidentAlert
+    admitted: bool
+    gate: str | None = None
+
+    def render(self) -> str:
+        """Render one fixed-width line: verdict, priority, service, fingerprint, gate."""
+        verdict = "admit" if self.admitted else "drop"
+        line = (
+            f"{verdict:<5} p{self.alert.priority}  {self.alert.service:<9} "
+            f"{self.alert.fingerprint:<15}"
+        )
+        return f"{line}  {self.gate}" if self.gate else line.rstrip()
+
+
+@dataclass(frozen=True, slots=True)
 class TriageResult:
     """Measured outcomes from one incident-triage run."""
 
@@ -27,6 +45,7 @@ class TriageResult:
     duplicate_drops: int
     unique_critical_incidents: int
     critical_incidents_preserved: int
+    decisions: tuple[AlertDecision, ...] = ()
 
     @property
     def handler_load_reduction_percent(self) -> float:
@@ -106,6 +125,16 @@ async def run_scenario() -> TriageResult:
     )
     critical_fingerprints = {alert.fingerprint for alert in alerts if alert.priority >= 7}
     admitted_fingerprints = {alert.fingerprint for alert in admitted}
+    admitted_ids = {alert.id for alert in admitted}
+    rejecting_gate = {span.signal_id: span.gate for span in spans if span.action == "rejected"}
+    decisions = tuple(
+        AlertDecision(
+            alert=alert,
+            admitted=alert.id in admitted_ids,
+            gate=rejecting_gate.get(alert.id),
+        )
+        for alert in alerts
+    )
 
     return TriageResult(
         total_alerts=len(alerts),
@@ -114,7 +143,17 @@ async def run_scenario() -> TriageResult:
         duplicate_drops=duplicate_drops,
         unique_critical_incidents=len(critical_fingerprints),
         critical_incidents_preserved=len(critical_fingerprints & admitted_fingerprints),
+        decisions=decisions,
     )
+
+
+GATES = "by_priority(7) >> deduplicate(60s)"
+
+
+def format_decisions(result: TriageResult) -> str:
+    """Render one line per alert, in arrival order, with the gate that dropped it."""
+    header = f"{result.total_alerts} alerts -> incident-triage, gates: {GATES}"
+    return "\n".join((header, *(decision.render() for decision in result.decisions)))
 
 
 def format_result(result: TriageResult) -> str:
@@ -135,6 +174,8 @@ def format_result(result: TriageResult) -> str:
 def main() -> int:
     """Run and print the incident-triage proof."""
     result = asyncio.run(run_scenario())
+    print(format_decisions(result))
+    print()
     print(format_result(result))
     if result.matches_expected_fixture:
         print("result=PASS")

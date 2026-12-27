@@ -279,7 +279,7 @@ class TestMeshWorkflow:
 
         @slow.on(Signal)
         async def handle(signal: Signal):
-            await asyncio.sleep(10)  # Never responds in time
+            await asyncio.sleep(1)  # Never responds in time
 
         mesh = Mesh([slow])
         async with mesh:
@@ -347,7 +347,7 @@ class TestMeshRace:
 
         @slow.on(Signal)
         async def handle_slow(signal: Signal):
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
             await slow.reply(signal, ResultSignal(result="slow_wins"))
 
         mesh = Mesh([fast, slow])
@@ -380,7 +380,7 @@ class TestMeshRace:
 
         @slow.on(Signal)
         async def handle(signal: Signal):
-            await asyncio.sleep(10)
+            await asyncio.sleep(1)
 
         mesh = Mesh([slow])
         async with mesh:
@@ -519,7 +519,7 @@ class TestIntegration:
 
         @slow.on(Signal)
         async def handle_slow(signal: Signal):
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
             await slow.reply(signal, ResultSignal(result="slow_analysis"))
 
         mesh = Mesh([prep, fast, slow])
