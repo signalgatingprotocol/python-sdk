@@ -340,7 +340,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except OSError as error:
-        print(f"signal-gating: {error.filename}: {error.strerror}", file=sys.stderr)
+        where = f"{error.filename}: " if error.filename else ""
+        print(f"signal-gating: {where}{error.strerror}", file=sys.stderr)
         return 2
     except ValueError as error:
         print(f"signal-gating: {error}", file=sys.stderr)

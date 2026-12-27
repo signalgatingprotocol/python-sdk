@@ -72,8 +72,7 @@ signal-gating filter --min-priority 7 --dedup 60 --key service,fingerprint alert
 ```
 
 Admitted lines go to stdout unchanged and the counts to stderr, so it fits in a
-pipe or behind `tail -f`. For a saved log, add `--time-field` so repeats are
-judged by when they happened. `--explain` prints a verdict for every line.
+pipe or behind `tail -f`. `--explain` prints a verdict for every line.
 `signal-gating policy policy.yaml` checks a tool policy file. See the
 [command line reference](docs/reference.md#command-line).
 
@@ -94,10 +93,10 @@ them.
 PyPI publication is pending. Install the tested `main` snapshot:
 
 ```bash
-pip install "signal-gating @ git+https://github.com/signalgatingprotocol/python-sdk@50ceb01042867fc3a41e02ed29a90ff5c0d02e7c"
+pip install "signal-gating @ git+https://github.com/signalgatingprotocol/python-sdk@07b9408c06648361f157e1eaada14306fc9c19e7"
 
 # Optional extras: llm (OpenAI-compatible client), otel (OpenTelemetry export)
-pip install "signal-gating[llm,otel] @ git+https://github.com/signalgatingprotocol/python-sdk@50ceb01042867fc3a41e02ed29a90ff5c0d02e7c"
+pip install "signal-gating[llm,otel] @ git+https://github.com/signalgatingprotocol/python-sdk@07b9408c06648361f157e1eaada14306fc9c19e7"
 ```
 
 Changes after that snapshot are listed under Unreleased in the
