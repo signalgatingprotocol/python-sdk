@@ -5,12 +5,12 @@
 ![license](https://img.shields.io/badge/license-Apache--2.0-black)
 ![status](https://img.shields.io/badge/status-alpha-black)
 
-Decide which events reach which agent, and keep a record of every decision.
+Signal Gating is a Python library that sits between your agents. Gates decide
+which messages each agent sees. Every decision is recorded.
 
-Multi-agent systems degrade when every event reaches every agent. Context fills
-with noise, stale state crowds out current state, and one bad output cascades
-downstream. SGP puts a typed, testable routing layer between the agents that
-produce events and the agents that consume them.
+When every agent sees every message, the ones that matter get lost in the rest,
+and one bad output spreads to every agent after it. A gate stops a message
+before the agent sees it, and you can test a gate like any other code.
 
 ## See it in one command
 
@@ -77,17 +77,17 @@ judged by when they happened. `--explain` prints a verdict for every line.
 `signal-gating policy policy.yaml` checks a tool policy file. See the
 [command line reference](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#command-line).
 
-## Four primitives
+## The four parts
 
-| Primitive | What it does |
+| Part | What it does |
 | --- | --- |
-| **Signal** | Typed, immutable event with priority, lineage and metadata. |
-| **Gate** | Composable policy (`>>`, `\|`, `&`, `~`) that admits, drops or transforms a signal. |
-| **Agent** | Async processor with typed handlers, tools, request/reply and supervision. |
-| **Mesh** | Directed graph of agents and gated edges, with a trace of every delivery. |
+| [Signal](https://signalgatingprotocol.github.io/guides/signals/) | A message with a type. It cannot be changed once made. |
+| [Gate](https://signalgatingprotocol.github.io/guides/gates/) | Passes a signal, changes it or drops it. Combine gates with `>>`, `\|`, `&` and `~`. |
+| [Agent](https://signalgatingprotocol.github.io/guides/agents/) | Receives signals and acts on them. |
+| [Mesh](https://signalgatingprotocol.github.io/guides/mesh/) | Connects agents and carries signals between them. |
 
-SGP complements MCP (tools) and A2A (agent delegation). It does not replace
-them.
+It works alongside MCP, which gives agents tools, and A2A, which lets agents
+hand work to each other. It does not replace them.
 
 ## Install
 
@@ -145,7 +145,7 @@ stopped it. A clean `async with mesh` exit waits for queued and in-flight work.
 | `signal_gating.core`: signals, gates, agents, meshes, receipts, trajectories | Stable through `0.1.x` | [Core primitives](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#core-primitives) |
 | `signal_gating.security`: default-deny tool authorization, approvals, audit trail, dry-run shadow mode | Alpha | [Tool authorization](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#fail-closed-tool-authorization) |
 | `signal_gating.policy`: YAML policies, first match wins | Alpha | [Tool authorization](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#fail-closed-tool-authorization) |
-| Decision-model gating: a model judges uncertain work, SGP enforces and traces | Example | [Guide](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/decision-gating.md) |
+| Decision-model gating: a model judges uncertain work, the gate enforces and records it | Example | [Guide](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/decision-gating.md) |
 | Pools, teams, scripts, LLM agents, task boards, improvement loops | Alpha | [Reference](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md) |
 | `signal_gating.executive`: durable goals, bounded workers, crash recovery | Experimental | [Operator guide](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/executive-kernel.md) |
 
