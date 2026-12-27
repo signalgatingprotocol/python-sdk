@@ -4,7 +4,9 @@ This file records user-visible changes to the Signal Gating Python SDK. The
 project follows [Semantic Versioning](https://semver.org/); APIs outside the
 documented stable core may still change during the `0.x` series.
 
-## Unreleased
+## 0.1.1 - 2026-12-27
+
+Fixes for lost alerts, long runs and wasted model calls.
 
 ### Fixed
 
