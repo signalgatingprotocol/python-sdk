@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from signal_gating import Agent, AgentError, Gate, Mesh, Signal, ToolCallSignal, ToolResultSignal
+from signal_gating.security import ApprovalRequest, PolicyEngine, RiskLevel, ToolRisk
 
 
 def worker_behind(gate: Gate) -> tuple[Agent, list[str]]:
@@ -87,3 +88,40 @@ async def test_only_tool_calls_that_expect_an_answer_get_one() -> None:
         await worker.inbox.send(ToolCallSignal(tool_name="delete_account"))
 
     assert sent == []
+
+
+@pytest.mark.parametrize("caught", [True, False], ids=["caught", "uncaught"])
+async def test_work_queued_behind_a_refused_approval_is_still_handled(caught: bool) -> None:
+    asked: list[str] = []
+
+    def say_no(request: ApprovalRequest) -> bool:
+        asked.append(request.tool_name)
+        return False
+
+    engine = PolicyEngine(max_auto_approve=RiskLevel.READ, approver=say_no)
+    engine.register("delete_account", ToolRisk(RiskLevel.DESTRUCTIVE))
+    worker, ran = worker_behind(engine.as_gate("worker"))
+    planner = Agent("planner")
+    handled: list[int] = []
+    mesh = Mesh([planner, worker])
+
+    @planner.on(Signal)
+    async def plan(signal: Signal) -> None:
+        handled.append(signal.priority)
+        try:
+            await mesh.call_tool(worker, "delete_account", name="p")  # The default timeout.
+        except AgentError:
+            if not caught:
+                raise
+
+    async def script() -> None:
+        async with mesh:
+            for priority in (1, 2, 3):
+                await mesh.inject(planner, Signal(priority=priority))
+
+    await asyncio.wait_for(script(), timeout=2)
+
+    assert handled == [1, 2, 3]
+    assert asked == ["delete_account"] * 3
+    assert ran == []
+    assert planner.stats["errors"] == (0 if caught else 3)
