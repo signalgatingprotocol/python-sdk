@@ -107,6 +107,31 @@ def test_filter_reports_lines_it_cannot_read_and_carries_on() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '{"service": "\\ud800"}',
+        '{"\\ud800": 1}',
+        '{"service": ' + "[" * 900 + "]" * 900 + "}",
+        '{"service": ' + "[" * 200_000 + "]" * 200_000 + "}",
+    ],
+    ids=["broken text", "broken name", "deep", "very deep"],
+)
+def test_filter_survives_an_event_it_cannot_compare(bad: str) -> None:
+    completed = run("filter", "--dedup", 60, stdin=bad + "\n" + lines(ALERTS[0]))
+
+    assert completed.returncode in (0, 1)  # Python versions differ on how deep is too deep.
+    assert completed.stdout.endswith(lines(ALERTS[0]))
+    assert completed.stderr.splitlines()[-1].startswith("2 in, ")
+    assert "Traceback" not in completed.stderr
+
+
+def test_a_reader_that_leaves_does_not_turn_a_denial_into_success(policy: Path) -> None:
+    command = f"set -o pipefail; {sys.executable} -m signal_gating.cli policy {policy} x | true"
+    codes = {subprocess.run(["bash", "-c", command], check=False).returncode for _ in range(5)}
+    assert codes == {1}
+
+
 def test_filter_reads_priority_from_any_field() -> None:
     events = [{"severity": 9}, {"severity": 1}]
     completed = run(

@@ -81,9 +81,15 @@ def _parse(line: bytes) -> dict[str, Any]:
 
 async def _rejected_by(checks: list[_Check], event: dict[str, Any]) -> str | None:
     """Return the name of the gate that drops the event, or None to admit it."""
-    for gate, view in checks:
-        if await gate.process(view(event)) is None:
-            return gate.name
+    try:
+        for gate, view in checks:
+            if await gate.process(view(event)) is None:
+                return gate.name
+    except _UnreadableError:
+        raise
+    except (ValueError, RecursionError):
+        # Valid JSON can still hold broken text or nest too deeply to compare.
+        raise _UnreadableError("cannot be compared") from None
     return None
 
 
@@ -227,14 +233,16 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the command line and return its exit code."""
     args = _parser().parse_args(argv)
+    code: int = 0
     try:
-        code: int = args.run(args)
+        code = args.run(args)
         sys.stdout.flush()
         return code
     except BrokenPipeError:
-        # The reader left, as in `| head`. Keep the interpreter's own flush quiet.
+        # The reader left, as in `| head`. Keep the interpreter's own flush quiet,
+        # and keep the code of a decision that was already made.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 0
+        return code
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, yaml.YAMLError) as error:
