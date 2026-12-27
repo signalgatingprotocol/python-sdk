@@ -31,6 +31,7 @@ dependencies = [
 ]
 
 [project.scripts]
+signal-gating = "signal_gating.cli:main"
 signal-gating-demo = "signal_gating.demo:main"
 signal-gating-executive = "signal_gating.executive.cli:main"
 

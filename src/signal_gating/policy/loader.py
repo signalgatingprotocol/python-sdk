@@ -68,10 +68,31 @@ def _parse_risk_levels(raw: Any) -> tuple[RiskLevel, ...]:
     if not raw:
         return ()
     names = [raw] if isinstance(raw, str) else list(raw)
-    return tuple(RiskLevel[n.upper()] for n in names)
+    return tuple(_risk_level(name) for name in names)
+
+
+def _risk_level(name: Any) -> RiskLevel:
+    try:
+        return RiskLevel[str(name).upper()]
+    except KeyError:
+        known = ", ".join(level.name for level in RiskLevel)
+        raise ValueError(f"unknown risk level {name!r}; use one of {known}") from None
+
+
+def _reject_unknown_keys(where: str, data: Any, known: set[str]) -> None:
+    """A misspelled key must not quietly widen what a rule matches."""
+    if not isinstance(data, dict):
+        raise ValueError(f"{where} must be a mapping")
+    unknown = sorted(str(key) for key in data.keys() - known)
+    if unknown:
+        raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
 
 
 def load_policy_from_dict(data: dict[str, Any]) -> Policy:
+    """Compile a policy mapping. Raises ``ValueError`` if any part is not understood."""
+    _reject_unknown_keys(
+        "policy", data, {"version", "name", "default", "max_auto_approve", "rules"}
+    )
     version = int(data.get("version", 1))
     name = str(data.get("name", "unnamed"))
     default = str(data.get("default", "deny")).lower()
@@ -84,11 +105,15 @@ def load_policy_from_dict(data: dict[str, Any]) -> Policy:
             UserWarning,
             stacklevel=3,
         )
-    max_auto = RiskLevel[str(data.get("max_auto_approve", "READ")).upper()]
+    max_auto = _risk_level(data.get("max_auto_approve", "READ"))
 
     rules: list[PolicyRule] = []
-    for raw_rule in data.get("rules", []) or []:
+    for number, raw_rule in enumerate(data.get("rules", []) or [], 1):
+        _reject_unknown_keys(
+            f"rule {number}", raw_rule, {"match", "allow", "deny", "require_approval", "approver"}
+        )
         match = raw_rule.get("match", {}) or {}
+        _reject_unknown_keys(f"rule {number} match", match, {"tools", "agents", "risk"})
         tools = match.get("tools", []) or []
         agents = match.get("agents", []) or []
         action = "deny"
