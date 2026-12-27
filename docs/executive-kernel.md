@@ -358,5 +358,3 @@ offline policy promotion, with no live modification of grants, hard constraints,
 verification criteria or ceilings. Federation requires a second implementation
 and transport conformance before commitment negotiation. Preserve scoped
 authority, explicit acceptance and unknown-outcome semantics across partitions.
-See the [delivery status](superpowers/plans/2026-11-07-executive-kernel-status.md)
-for validation and independent-review state.
