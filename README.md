@@ -94,10 +94,10 @@ them.
 PyPI publication is pending. Install the tested `main` snapshot:
 
 ```bash
-pip install "signal-gating @ git+https://github.com/signalgatingprotocol/python-sdk@50ceb01042867fc3a41e02ed29a90ff5c0d02e7c"
+pip install "signal-gating @ git+https://github.com/signalgatingprotocol/python-sdk@1c8e699b723990ae8261bf8fdcee06faaf9606ea"
 
 # Optional extras: llm (OpenAI-compatible client), otel (OpenTelemetry export)
-pip install "signal-gating[llm,otel] @ git+https://github.com/signalgatingprotocol/python-sdk@50ceb01042867fc3a41e02ed29a90ff5c0d02e7c"
+pip install "signal-gating[llm,otel] @ git+https://github.com/signalgatingprotocol/python-sdk@1c8e699b723990ae8261bf8fdcee06faaf9606ea"
 ```
 
 Changes after that snapshot are listed under Unreleased in the

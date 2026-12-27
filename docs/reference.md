@@ -65,7 +65,8 @@ A field can be a path into nested objects, such as `labels.severity` or
 
 The dedup window counts from when a line is read, so without `--time-field` a
 saved log is judged as if it arrived all at once. The time can be ISO 8601 text
-or Unix seconds or milliseconds. Without a zone it is read as UTC.
+or Unix seconds or milliseconds. Without a zone it is read as UTC. Keep the log in
+time order, oldest or newest first.
 
 A line that is not a JSON object, or lacks a field a gate needs, is not
 admitted. Each kind of problem is reported once, with the first line it happened
