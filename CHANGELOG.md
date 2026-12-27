@@ -4,6 +4,25 @@ This file records user-visible changes to the Signal Gating Python SDK. The
 project follows [Semantic Versioning](https://semver.org/); APIs outside the
 documented stable core may still change during the `0.x` series.
 
+## Unreleased
+
+### Fixed
+
+- Failed work gets through `Gate.deduplicate` when it is sent again or replayed.
+  The gate remembered a signal whose handler had raised, so replaying the
+  dead-letter queue dropped every one of them as a repeat.
+- A mesh stays fast after 5,000 signals. Once its trace was full, every signal
+  rebuilt the whole index and cost about 200 times more.
+- One agent with a full inbox no longer keeps a signal from the others.
+  `emit()` and `publish()` stopped at the first agent that could not take it. Now
+  every other agent gets it, and then the error is raised.
+- `ChannelFull` names the agent that is full and says what to do.
+- A model that asks for the wrong tool, or gets its arguments wrong, is told and can
+  try again. It used to end the run and waste the calls already paid for. A tool
+  that fails still ends the run, and its error is not sent to the model.
+- A signal that reaches an agent with no handler for it is now logged as a warning,
+  once for each type. It used to vanish.
+
 ## 0.1.0 - 2026-12-27
 
 The first public alpha establishes the SDK's signal-routing model and a stable

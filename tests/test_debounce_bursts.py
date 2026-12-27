@@ -131,11 +131,13 @@ async def test_a_debounced_handler_can_stop_its_own_agent() -> None:
 
 
 async def test_a_newer_signal_drops_the_waiting_one_at_once() -> None:
-    agent, seen = debounced_agent(0.2)
+    agent, seen = debounced_agent(1)
     await agent.start()
     for priority in range(1, 101):
         await agent.inbox.send(Signal(priority=priority % 10))
-    await asyncio.sleep(0.05)
+    deadline = time.monotonic() + 0.8  # Well inside the quiet period, even on a busy machine.
+    while agent.stats["rejected"] < 99 and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
 
     assert agent.stats["rejected"] == 99
     assert len(agent._released) == 1

@@ -362,6 +362,7 @@ class Agent:
         self._gate_error_count = 0
         self._restart_count = 0
         self._warned_unconnected = False
+        self._warned_unhandled: set[type[Signal]] = set()
 
         # Agent state: persistent memory across signal processing cycles
         self.state: dict[str, Any] = {}
@@ -719,9 +720,15 @@ class Agent:
                     await self._run_handler_with_middleware(handler, signal)
                 dispatched = True
 
-        if not dispatched:
-            logger.debug(
-                "Agent '%s': no handler for %s", self.name, type(signal).__name__
+        kind = type(signal)
+        if not dispatched and not kind._handler_optional and kind not in self._warned_unhandled:
+            self._warned_unhandled.add(kind)
+            logger.warning(
+                "Agent '%s' has no handler for %s, so it was ignored. "
+                "Add one with @agent.on(%s), or drop it with a gate.",
+                self.name,
+                kind.__name__,
+                kind.__name__,
             )
 
     @staticmethod

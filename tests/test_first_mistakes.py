@@ -8,7 +8,7 @@ import warnings
 import pytest
 from pydantic import AliasChoices, Field
 
-from signal_gating import Agent, AgentContext, AgentPool, Mesh, Signal
+from signal_gating import Agent, AgentContext, AgentPool, MemberIdle, Mesh, Signal
 
 
 class Task(Signal):
@@ -97,6 +97,28 @@ async def test_sending_into_a_stopped_mesh_is_said_once(caplog: pytest.LogCaptur
     async with mesh:
         await mesh.wait_idle(timeout=2)
     assert seen == ["early", "also early"]
+
+
+async def test_a_signal_without_a_handler_is_said_once(caplog: pytest.LogCaptureFixture) -> None:
+    class Reminder(Signal):
+        pass
+
+    worker = Agent("worker")
+
+    @worker.once(Reminder)
+    async def remind(signal: Reminder) -> None:
+        pass
+
+    with caplog.at_level(logging.WARNING, logger="signal_gating"):
+        async with Mesh([worker]) as mesh:
+            for signal in (Task(), Task(), Reminder(), Reminder(), MemberIdle(member="a")):
+                await mesh.inject(worker, signal)
+            await mesh.wait_idle()
+    # `once` is done after the first Reminder, and a team lead may ignore MemberIdle.
+    assert [r.getMessage() for r in caplog.records] == [
+        "Agent 'worker' has no handler for Task, so it was ignored. "
+        "Add one with @agent.on(Task), or drop it with a gate."
+    ]
 
 
 async def test_a_running_mesh_says_nothing(caplog: pytest.LogCaptureFixture) -> None:

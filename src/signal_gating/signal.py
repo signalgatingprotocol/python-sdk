@@ -50,6 +50,9 @@ class Signal(BaseModel):
 
     model_config = {"frozen": True}
 
+    # True for a signal an agent may ignore. Any other one without a handler is a warning.
+    _handler_optional: ClassVar[bool] = False
+
     @model_validator(mode="before")
     @classmethod
     def _warn_about_unknown_fields(cls, data: Any) -> Any:
