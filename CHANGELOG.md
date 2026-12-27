@@ -4,7 +4,68 @@ This file records user-visible changes to the Signal Gating Python SDK. The
 project follows [Semantic Versioning](https://semver.org/); APIs outside the
 documented stable core may still change during the `0.x` series.
 
-## Unreleased
+## 0.1.0 - 2026-12-27
+
+The first public alpha establishes the SDK's signal-routing model and a stable
+integration surface for early adopters.
+
+### Added
+
+- `signal-gating`, one command for the shell. `demo` runs the built-in proof,
+  `filter` runs your own JSON events through the priority and dedup gates, with
+  fields read from nested objects and a saved log judged by its own clock, and
+  `policy` checks a tool policy file or prints its decision for one tool.
+  `signal-gating-demo` still works.
+- Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
+- Typed, immutable signals with metadata, priority, correlation, and evolution.
+- Composable gates for filtering, transformation, deduplication, timing,
+  resilience, batching, and conditional routing.
+- Managed agents and meshes with lifecycle hooks, request/reply, content-based
+  routing, supervision, graceful draining, and observable delivery receipts.
+- Trajectory recording and replay, durable recovery, agent pools, teams,
+  taskboards, scripted workflows, and focused improvement loops.
+- Optional OpenAI-compatible LLM agents and OpenTelemetry export integrations.
+- A deterministic incident-triage example that demonstrates 75% handler-load
+  reduction while preserving every unique critical incident in its fixture,
+  runnable from an installed package with `signal-gating-demo`.
+- Fail-closed tool authorization (`signal_gating.security`): per-tool risk
+  classification (READ / DRAFT / SEND / DESTRUCTIVE, UNKNOWN gates as
+  DESTRUCTIVE), a default-deny policy engine with approver callbacks,
+  append-only audit trails, and dry-run mode. `PolicyEngine.as_gate()`
+  wires enforcement directly into SGP gate composition.
+- Jev risk classifier (`JevRiskClassifier`): an optional decision-model
+  classifier for tool risk. It reads `TYPESAFE_API_KEY` and returns typed
+  results with confidence scores that have not been calibrated on an SGP
+  tool-risk holdout. It fails closed: below 0.7 confidence, or on any error,
+  the tool is UNKNOWN and gates as DESTRUCTIVE. It runs at
+  registration time only, never per call; `fallback_to_heuristic=True`
+  opts into the regex classifier when Jev is unreachable.
+- MCP annotation distrust (`audit_tool`, `scan_source`): heuristic source
+  scanning flags possible mismatches with server-declared hints. A clean
+  scan does not certify actual tool behavior.
+- Policy as code (`signal_gating.policy`): declarative YAML policies with
+  first-match-wins rules, versioning, and dry-run validation.
+- Agent Skills compatibility (`signal_gating.skills`): export and load
+  skills per the open standard, with risk classification on install.
+  Ships the `sgp-control` skill.
+- Synthetic policy scenarios (`docs/attack-scenarios.md`): five deterministic
+  policy and source-audit checks. Passing fixtures do not establish
+  adversarial effectiveness or protection against an attack class.
+- An in-memory policy microbenchmark that excludes model classification,
+  approval, durable audit writes, tool execution, and end-to-end latency.
+- `ToolSpec.risk` field and `risk=` parameter on `Agent.tool()`: explicit
+  risk declarations at registration time; undeclared tools default to UNKNOWN.
+- `SECURITY.md`: supported versions, private vulnerability reporting, and
+  the security scope of the SDK.
+
+### Changed
+
+- Python 3.15 is supported and tested.
+- Every public class, method and property has a docstring, and a test keeps it so.
+- `signal-gating-demo` prints one line per alert before the metrics: admitted
+  or dropped, and the gate that dropped it, read back from the trace. The
+  README opens with a one-command `uvx` run of it. The metric lines and the
+  exit code are unchanged.
 
 ### Fixed
 
@@ -54,85 +115,6 @@ documented stable core may still change during the `0.x` series.
   `would_allow`, `would_deny` and `require_approval` decisions and admits every
   call. Previously a dry run blocked every call it would deny, so measuring a
   policy against live traffic enforced it.
-
-### Changed
-
-- Python 3.15 is supported and tested.
-- Every public class, method and property has a docstring, and a test keeps it so.
-- The README is now a one-screen front page: install, quick start, the
-  runnable proof, module status and what is not established. The full guide
-  moved unchanged to `docs/reference.md`. A test runs every README Python
-  example and checks its shown output.
-- README install commands pin the current `main` commit instead of a
-  pull-request branch commit.
-- `signal-gating-demo` prints one line per alert before the metrics: admitted
-  or dropped, and the gate that dropped it, read back from the trace. The
-  README opens with a one-command `uvx` run of it. The metric lines and the
-  exit code are unchanged.
-- Plain `pytest` skips the eight slow executive-kernel evaluation and
-  acceptance runs (about five minutes of the suite); `make check` and CI still
-  run every test. Five core tests waited out 5 to 10 second handler sleeps on
-  mesh exit; their sleeps are now 1 second with the same assertions.
-
-### Added
-
-- `signal-gating`, one command for the shell. `demo` runs the built-in proof,
-  `filter` runs your own JSON events through the priority and dedup gates, with
-  fields read from nested objects and a saved log judged by its own clock, and
-  `policy` checks a tool policy file or prints its decision for one tool.
-  `signal-gating-demo` still works.
-- Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
-
-## 0.1.0 - release candidate
-
-The first public alpha establishes the SDK's signal-routing model and a stable
-integration surface for early adopters.
-
-### Added
-
-- Typed, immutable signals with metadata, priority, correlation, and evolution.
-- Composable gates for filtering, transformation, deduplication, timing,
-  resilience, batching, and conditional routing.
-- Managed agents and meshes with lifecycle hooks, request/reply, content-based
-  routing, supervision, graceful draining, and observable delivery receipts.
-- Trajectory recording and replay, durable recovery, agent pools, teams,
-  taskboards, scripted workflows, and focused improvement loops.
-- Optional OpenAI-compatible LLM agents and OpenTelemetry export integrations.
-- A deterministic incident-triage example that demonstrates 75% handler-load
-  reduction while preserving every unique critical incident in its fixture,
-  runnable from an installed package with `signal-gating-demo`.
-- Fail-closed tool authorization (`signal_gating.security`): per-tool risk
-  classification (READ / DRAFT / SEND / DESTRUCTIVE, UNKNOWN gates as
-  DESTRUCTIVE), a default-deny policy engine with approver callbacks,
-  append-only audit trails, and dry-run mode. `PolicyEngine.as_gate()`
-  wires enforcement directly into SGP gate composition.
-- Jev risk classifier (`JevRiskClassifier`): an optional decision-model
-  classifier for tool risk. It reads `TYPESAFE_API_KEY` and returns typed
-  results with confidence scores that have not been calibrated on an SGP
-  tool-risk holdout. It fails closed: below 0.7 confidence, or on any error,
-  the tool is UNKNOWN and gates as DESTRUCTIVE. It runs at
-  registration time only, never per call; `fallback_to_heuristic=True`
-  opts into the regex classifier when Jev is unreachable.
-- MCP annotation distrust (`audit_tool`, `scan_source`): heuristic source
-  scanning flags possible mismatches with server-declared hints. A clean
-  scan does not certify actual tool behavior.
-- Policy as code (`signal_gating.policy`): declarative YAML policies with
-  first-match-wins rules, versioning, and dry-run validation.
-- Agent Skills compatibility (`signal_gating.skills`): export and load
-  skills per the open standard, with risk classification on install.
-  Ships the `sgp-control` skill.
-- Synthetic policy scenarios (`docs/attack-scenarios.md`): five deterministic
-  policy and source-audit checks. Passing fixtures do not establish
-  adversarial effectiveness or protection against an attack class.
-- An in-memory policy microbenchmark that excludes model classification,
-  approval, durable audit writes, tool execution, and end-to-end latency.
-- `ToolSpec.risk` field and `risk=` parameter on `Agent.tool()`: explicit
-  risk declarations at registration time; undeclared tools default to UNKNOWN.
-- `SECURITY.md`: supported versions, private vulnerability reporting, and
-  the security scope of the SDK.
-
-### Fixed
-
 - Gate-based approval callbacks now receive the actual tool arguments.
   Mutable built-in values are isolated from the executing call; custom
   objects follow Python's `deepcopy` semantics.

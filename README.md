@@ -18,7 +18,7 @@ Nothing to install. [uv](https://docs.astral.sh/uv/) fetches the SDK and runs
 the demo in a throwaway environment:
 
 ```bash
-uvx --from git+https://github.com/signalgatingprotocol/python-sdk signal-gating demo
+uvx signal-gating demo
 ```
 
 ```text
@@ -75,7 +75,7 @@ Admitted lines go to stdout unchanged and the counts to stderr, so it fits in a
 pipe or behind `tail -f`. For a saved log, add `--time-field` so repeats are
 judged by when they happened. `--explain` prints a verdict for every line.
 `signal-gating policy policy.yaml` checks a tool policy file. See the
-[command line reference](docs/reference.md#command-line).
+[command line reference](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#command-line).
 
 ## Four primitives
 
@@ -91,17 +91,12 @@ them.
 
 ## Install
 
-PyPI publication is pending. Install the tested `main` snapshot:
-
 ```bash
-pip install "signal-gating @ git+https://github.com/signalgatingprotocol/python-sdk@1c8e699b723990ae8261bf8fdcee06faaf9606ea"
+pip install signal-gating
 
 # Optional extras: llm (OpenAI-compatible client), otel (OpenTelemetry export)
-pip install "signal-gating[llm,otel] @ git+https://github.com/signalgatingprotocol/python-sdk@1c8e699b723990ae8261bf8fdcee06faaf9606ea"
+pip install "signal-gating[llm,otel]"
 ```
-
-Changes after that snapshot are listed under Unreleased in the
-[changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -147,12 +142,12 @@ stopped it. A clean `async with mesh` exit waits for queued and in-flight work.
 
 | Module | Status | Guide |
 | --- | --- | --- |
-| `signal_gating.core`: signals, gates, agents, meshes, receipts, trajectories | Stable through `0.1.x` | [Core primitives](docs/reference.md#core-primitives) |
-| `signal_gating.security`: default-deny tool authorization, approvals, audit trail, dry-run shadow mode | Alpha | [Tool authorization](docs/reference.md#fail-closed-tool-authorization) |
-| `signal_gating.policy`: YAML policies, first match wins | Alpha | [Tool authorization](docs/reference.md#fail-closed-tool-authorization) |
-| Decision-model gating: a model judges uncertain work, SGP enforces and traces | Example | [Guide](docs/decision-gating.md) |
-| Pools, teams, scripts, LLM agents, task boards, improvement loops | Alpha | [Reference](docs/reference.md) |
-| `signal_gating.executive`: durable goals, bounded workers, crash recovery | Experimental | [Operator guide](docs/executive-kernel.md) |
+| `signal_gating.core`: signals, gates, agents, meshes, receipts, trajectories | Stable through `0.1.x` | [Core primitives](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#core-primitives) |
+| `signal_gating.security`: default-deny tool authorization, approvals, audit trail, dry-run shadow mode | Alpha | [Tool authorization](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#fail-closed-tool-authorization) |
+| `signal_gating.policy`: YAML policies, first match wins | Alpha | [Tool authorization](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md#fail-closed-tool-authorization) |
+| Decision-model gating: a model judges uncertain work, SGP enforces and traces | Example | [Guide](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/decision-gating.md) |
+| Pools, teams, scripts, LLM agents, task boards, improvement loops | Alpha | [Reference](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/reference.md) |
+| `signal_gating.executive`: durable goals, bounded workers, crash recovery | Experimental | [Operator guide](https://github.com/signalgatingprotocol/python-sdk/blob/main/docs/executive-kernel.md) |
 
 Production integrations should import from `signal_gating.core`.
 
@@ -165,7 +160,7 @@ Production integrations should import from `signal_gating.core`.
 - **Model quality, savings or latency.** Fixtures establish behavior only. No
   live inference result is claimed.
 - **Security protection.** The policy engine is not a sandbox or a
-  prompt-injection detector. See [SECURITY.md](SECURITY.md) for the mediation
+  prompt-injection detector. See [SECURITY.md](https://github.com/signalgatingprotocol/python-sdk/blob/main/SECURITY.md) for the mediation
   boundary.
 
 ## Develop
