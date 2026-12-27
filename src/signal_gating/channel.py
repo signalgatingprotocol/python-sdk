@@ -39,6 +39,7 @@ class Channel(Generic[T]):
         )
         self._closed = False
         self._close_event = asyncio.Event()
+        self._ready = asyncio.Event()  # Set when a receiver should look again.
 
     @property
     def closed(self) -> bool:
@@ -57,6 +58,7 @@ class Channel(Generic[T]):
             self._queue.put_nowait(signal)
         except asyncio.QueueFull:
             raise ChannelFull() from None
+        self._ready.set()
 
     async def send_wait(self, signal: T, timeout: float | None = None) -> None:
         """Send a signal, waiting for space if the channel is full.
@@ -69,7 +71,11 @@ class Channel(Generic[T]):
         self._validate_type(signal)
         # Race the put against close so a producer blocked on a full buffer
         # wakes (and raises ChannelClosed) instead of hanging when we close.
-        put_task: asyncio.Task[None] = asyncio.ensure_future(self._queue.put(signal))
+        async def put() -> None:
+            await self._queue.put(signal)
+            self._ready.set()
+
+        put_task: asyncio.Task[None] = asyncio.ensure_future(put())
         close_task = asyncio.ensure_future(self._close_event.wait())
         try:
             done, _ = await asyncio.wait(
@@ -88,58 +94,19 @@ class Channel(Generic[T]):
                     t.cancel()
 
     async def receive(self) -> T:
-        """Receive the next signal. Blocks until one is available or the channel closes."""
-        # Fast path: item already available.
-        try:
-            return self._queue.get_nowait()
-        except asyncio.QueueEmpty:
-            pass
-        if self._closed:
-            raise ChannelClosed()
+        """Receive the next signal. Blocks until one is available or the channel closes.
 
-        # Slow path: race a get against close. Either the producer hands us
-        # an item, or close() fires and we raise. No sentinel; no silent strands.
-        get_task: asyncio.Task[T] = asyncio.ensure_future(self._queue.get())
-        close_task = asyncio.ensure_future(self._close_event.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {get_task, close_task}, return_when=asyncio.FIRST_COMPLETED
-            )
-        except asyncio.CancelledError:
-            # We were cancelled (e.g. wait_for timeout) after the getter may
-            # have already dequeued an item. Put it back so it isn't lost.
-            if get_task.done() and not get_task.cancelled():
-                self._requeue(get_task.result())
-            raise
-        else:
-            if get_task in done:
-                return get_task.result()
-            # Close fired. Drain anything that landed concurrently.
-            if get_task.done():
-                return get_task.result()
+        A signal stays pending until the moment it is returned, so an observer
+        never sees it in neither place and a cancelled receive cannot lose it.
+        """
+        while True:
             try:
                 return self._queue.get_nowait()
             except asyncio.QueueEmpty:
-                raise ChannelClosed() from None
-        finally:
-            for t in (get_task, close_task):
-                if not t.done():
-                    t.cancel()
-
-    def _requeue(self, item: T) -> None:
-        """Return an item dequeued by an interrupted receive() to the queue.
-
-        Best-effort: the item re-enters at the back of the queue, which can
-        perturb FIFO order in the (rare) cancellation window, but no signal
-        is ever dropped.
-        """
-        try:
-            self._queue.put_nowait(item)
-        except asyncio.QueueFull:
-            # A full queue has no waiting getters, so it is safe to slot the
-            # item back at the front without a wakeup. Temporarily exceeding
-            # maxsize beats silently dropping a signal.
-            self._queue._queue.appendleft(item)  # type: ignore[attr-defined]
+                if self._closed:
+                    raise ChannelClosed() from None
+            self._ready.clear()
+            await self._ready.wait()
 
     def try_receive(self) -> T | None:
         """Non-blocking receive. Returns None if no signal is available.
@@ -160,6 +127,7 @@ class Channel(Generic[T]):
             return
         self._closed = True
         self._close_event.set()
+        self._ready.set()
 
     def __aiter__(self) -> Channel[T]:
         return self

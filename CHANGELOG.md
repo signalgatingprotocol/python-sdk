@@ -8,6 +8,18 @@ documented stable core may still change during the `0.x` series.
 
 ### Fixed
 
+- A gate that raises no longer takes the agent down. The signal was lost with no
+  record and the agent restarted; after `max_restarts` such signals (three by
+  default) the next one stopped the agent for good. The signal now goes to the
+  dead-letter queue as `gate_error`, the trace names the gate, `on_error` hooks
+  run, and the agent keeps going. The signal is still dropped, never dispatched.
+- A gate that returns something other than a signal or `None`, such as
+  `Gate(lambda s: s.priority > 5)`, is now a `gate_error` that points to
+  `Gate.filter`. Every signal through it used to vanish and count as processed.
+- `Mesh.wait_idle()` and a clean `async with mesh` exit no longer overtake a
+  signal on its way from the inbox to the agent. The mesh could report idle too
+  early, and on exit a downstream emit could hit a closed inbox and be lost.
+- A cancelled `Channel.receive()` no longer moves its signal behind newer ones.
 - `Gate.debounce` now coalesces bursts inside an agent. The agent ran inbound
   gates one signal at a time, so each queued signal waited out the quiet
   period alone and passed: a burst of ten dispatched ten times. The gate now
