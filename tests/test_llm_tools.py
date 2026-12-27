@@ -1,4 +1,5 @@
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -377,24 +378,102 @@ async def test_exceeds_max_tool_rounds_raises():
         await agent._dispatch(Topic(text="q"))
 
 
-async def test_invalid_tool_call_json_raises_agent_error():
-    client = ScriptedClient(_FMsg(tool_calls=[_FTC("c", "analyze", "{")]))
-    agent = LLMAgent(
-        "a", client=client, model="m", on=Topic, emit=Plan, tools=FakeProvider()
+@pytest.mark.parametrize(
+    ("arguments", "told"),
+    [("{", "invalid JSON arguments"), ("[]", "arguments must decode to an object")],
+)
+async def test_the_model_is_told_when_its_arguments_do_not_parse(arguments: str, told: str):
+    client = ScriptedClient(
+        _FMsg(tool_calls=[_FTC("c1", "analyze", arguments)]),
+        _FMsg(tool_calls=[_FTC("c2", "analyze", '{"topic": "x"}')]),
+        _FMsg(content="FINAL"),
     )
-    _capture(agent)
-    with pytest.raises(AgentError, match="invalid JSON arguments.*analyze"):
-        await agent._dispatch(Topic(text="q"))
+    provider = FakeProvider()
+    agent = LLMAgent("a", client=client, model="m", on=Topic, emit=Plan, tools=provider)
+    emitted = _capture(agent)
+    await agent._dispatch(Topic(text="q"))
+    assert emitted[0].text == "FINAL"
+    assert provider.called == [("analyze", {"topic": "x"})]
+    reply = client.chat.completions.calls[1]["messages"][-1]
+    assert reply["role"] == "tool" and reply["tool_call_id"] == "c1"
+    assert told in reply["content"]
 
 
-async def test_non_object_tool_call_arguments_raise_agent_error():
-    client = ScriptedClient(_FMsg(tool_calls=[_FTC("c", "analyze", "[]")]))
+def _analyst(ran: list[str]) -> Agent:
+    analyst = Agent("analyst")
+
+    @analyst.tool(description="Analyze a topic")
+    async def analyze(topic: str) -> str:
+        ran.append(f"analyze {topic}")
+        if topic == "broken":
+            raise RuntimeError("could not reach db://admin:hunter2@host")
+        return topic.upper()
+
+    @analyst.tool(description="Not for the model")
+    async def wipe() -> str:
+        ran.append("wipe")
+        return "gone"
+
+    return analyst
+
+
+async def _ask(ran: list[str], *messages: _FMsg, **options: Any) -> tuple[LLMAgent, list, list]:
+    analyst = _analyst(ran)
+    mesh = Mesh([analyst])
+    client = ScriptedClient(*messages)
     agent = LLMAgent(
-        "a", client=client, model="m", on=Topic, emit=Plan, tools=FakeProvider()
+        "a", client=client, model="m", on=Topic, emit=Plan,
+        tools=MeshToolProvider(mesh, allow={"analyst": {"analyze"}}), **options,
     )
-    _capture(agent)
-    with pytest.raises(AgentError, match="arguments must decode to an object"):
-        await agent._dispatch(Topic(text="q"))
+    emitted = _capture(agent)
+    mesh.add(agent)
+    async with mesh:
+        await mesh.inject(agent, Topic(text="q"))
+        await mesh.wait_idle()
+    return agent, emitted, client.chat.completions.calls
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "told"),
+    [
+        ("analyze", '{"subject": "x"}', "unexpected argument 'subject'"),
+        ("analyze", "{}", "missing required argument 'topic'"),
+        ("analyze", '{"topic": 1}', "argument 'topic' expected str, got int"),
+        ("wipe", "{}", "tool 'wipe' is not allowed"),
+        ("made_up", "{}", "tool 'made_up' is not allowed"),
+    ],
+)
+async def test_a_wrong_tool_call_does_not_waste_the_run(tool: str, arguments: str, told: str):
+    ran: list[str] = []
+    agent, emitted, calls = await _ask(
+        ran,
+        _FMsg(tool_calls=[_FTC("c1", tool, arguments)]),
+        _FMsg(tool_calls=[_FTC("c2", "analyze", '{"topic": "x"}')]),
+        _FMsg(content="FINAL"),
+    )
+    assert [signal.text for signal in emitted] == ["FINAL"]
+    assert ran == ["analyze x"]  # The wrong call never ran.
+    assert agent.dead_letters.count == 0
+    assert told in calls[1]["messages"][-1]["content"]
+
+
+async def test_a_tool_that_fails_stops_the_run_and_its_error_stays_private():
+    ran: list[str] = []
+    agent, emitted, calls = await _ask(
+        ran, _FMsg(tool_calls=[_FTC("c1", "analyze", '{"topic": "broken"}')])
+    )
+    assert emitted == []
+    assert len(calls) == 1  # Nothing about the failure was sent to the model.
+    assert [entry["reason"] for entry in agent.dead_letters.entries] == ["handler_error"]
+
+
+async def test_a_model_that_keeps_making_mistakes_is_stopped_with_the_reason():
+    agent, emitted, calls = await _ask(
+        [], _FMsg(tool_calls=[_FTC("c", "wipe", "{}")]), max_tool_rounds=2
+    )
+    assert emitted == [] and len(calls) == 2
+    error = agent.dead_letters.entries[0]["error"]
+    assert "exceeded max_tool_rounds (2)" in error and "tool 'wipe' is not allowed" in error
 
 
 async def test_no_provider_is_v1_path():

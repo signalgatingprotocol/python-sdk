@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from inspect import isawaitable
 from typing import Any
@@ -37,6 +38,29 @@ def _release() -> None:
     release = _release_caller.get()
     if release is not None:
         release()
+
+
+# Set by a caller while a signal is in its gates. A gate that remembers the signals
+# it admits adds a way to forget this one, for when the caller fails to handle it.
+# A signal a later gate stops is not a failure: that gate may be keeping it, as in
+# ``Gate.batch``.
+_admitted: ContextVar[list[Callable[[], None]] | None] = ContextVar(
+    "signal_gating_admitted", default=None
+)
+
+
+@contextmanager
+def _collect_admitted(admitted: list[Callable[[], None]]) -> Iterator[None]:
+    token = _admitted.set(admitted)
+    try:
+        yield
+    finally:
+        _admitted.reset(token)
+
+
+def _forget(admitted: list[Callable[[], None]]) -> None:
+    for forget in admitted:
+        forget()
 
 
 def _with_factory(gate: Gate, factory: GateFactory) -> Gate:
@@ -320,6 +344,10 @@ class Gate:
         from ``id``, ``timestamp`` and ``trace_id``. The window runs from when
         the first one reached the gate, and a dropped repeat does not extend it.
 
+        A signal that fails is not remembered. If a later gate or the handler
+        raises, the next one gets a try, so failed work can be sent again or
+        replayed. On a connection, a signal fails if the agent cannot take it.
+
         Raises:
             ValueError: If ``window`` is negative or not a number.
         """
@@ -348,6 +376,14 @@ class Gate:
                         return None
                     del seen[key]
                 seen[key] = now
+
+                def forget() -> None:
+                    if seen.get(key) == now:
+                        del seen[key]
+
+                admitted = _admitted.get()
+                if admitted is not None:
+                    admitted.append(forget)
                 return signal
 
         return _with_factory(

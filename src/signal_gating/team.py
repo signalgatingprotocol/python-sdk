@@ -48,6 +48,7 @@ class TaskResult(_ResultSignal):
 class MemberIdle(Signal):
     """Tells the lead that a member has run out of work."""
 
+    _handler_optional: ClassVar[bool] = True
     __signal_type__: ClassVar[str] = "sgp.team.member_idle"
     member: str = ""
 

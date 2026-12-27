@@ -16,8 +16,8 @@ from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
 from signal_gating.channel import Channel, PriorityChannel
-from signal_gating.errors import AgentError
-from signal_gating.gate import Gate, _release_caller
+from signal_gating.errors import AgentError, RequestError
+from signal_gating.gate import Gate, _collect_admitted, _forget, _release_caller
 from signal_gating.security.risk import RiskLevel
 from signal_gating.signal import Signal
 from signal_gating.tracing import Tracer
@@ -206,8 +206,8 @@ class DeadLetterQueue:
         self._entries.append(entry)
         self._signals.append(signal)
         if len(self._entries) > self._max_size:
-            self._entries = self._entries[-self._max_size :]
-            self._signals = self._signals[-self._max_size :]
+            del self._entries[: -self._max_size]
+            del self._signals[: -self._max_size]
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -296,14 +296,24 @@ class DeadLetterQueue:
                 self._signals.append(signal)
                 loaded += 1
         if len(self._entries) > self._max_size:
-            self._entries = self._entries[-self._max_size :]
-            self._signals = self._signals[-self._max_size :]
+            del self._entries[: -self._max_size]
+            del self._signals[: -self._max_size]
         return loaded
 
     def clear(self) -> None:
         """Forget every recorded signal."""
         self._entries.clear()
         self._signals.clear()
+
+
+class _Waiter:
+    """A mesh call waiting for one agent's reply, and why the reply may not come."""
+
+    __slots__ = ("fail", "note")
+
+    def __init__(self, fail: Callable[[Exception], None]) -> None:
+        self.fail = fail
+        self.note = ""
 
 
 class Agent:
@@ -362,6 +372,7 @@ class Agent:
         self._gate_error_count = 0
         self._restart_count = 0
         self._warned_unconnected = False
+        self._warned_unhandled: set[type[Signal]] = set()
 
         # Agent state: persistent memory across signal processing cycles
         self.state: dict[str, Any] = {}
@@ -383,6 +394,8 @@ class Agent:
 
         # Request/response pending futures
         self._pending_requests: dict[str, asyncio.Future[Signal]] = {}
+        # Mesh calls waiting for this agent to reply, by correlation ID.
+        self._waiting: dict[str, _Waiter] = {}
 
         # Tool registry: agent-native function calling
         self._tools: dict[str, ToolSpec] = {}
@@ -574,6 +587,11 @@ class Agent:
 
         try:
             return await asyncio.wait_for(operation(), timeout=timeout)
+        except asyncio.TimeoutError as error:
+            raise asyncio.TimeoutError(
+                f"Agent {self.name!r} got no reply within {timeout:g}s. The other agent must "
+                "call reply() and be connected back to this one."
+            ) from error
         finally:
             self._pending_requests.pop(cid, None)
 
@@ -618,7 +636,11 @@ class Agent:
         """Emit a signal to all connected downstream agents.
 
         With no connections the signal goes nowhere, and the first time that
-        happens is logged as a warning.
+        happens is logged as a warning. If one agent cannot take the signal, the
+        others still get it, and then the first error is raised.
+
+        Raises:
+            ChannelFull: If a downstream agent's inbox is full.
         """
         if not self._outbox and not self._warned_unconnected:
             self._warned_unconnected = True
@@ -632,8 +654,17 @@ class Agent:
         # Snapshot the outbox: connect/disconnect can mutate it concurrently
         # (e.g. while we're awaiting a slow downstream send). Iterating the
         # live list would skip or double-deliver entries.
+        failure: Exception | None = None
         for send_fn in tuple(self._outbox):
-            await send_fn(tagged)
+            try:
+                await send_fn(tagged)
+            except Exception as error:
+                if failure is None:
+                    failure = error
+                else:
+                    logger.error("Agent '%s' could not deliver a signal: %s", self.name, error)
+        if failure is not None:
+            raise failure
 
     async def emit_many(self, signals: list[Signal]) -> None:
         """Emit multiple signals concurrently.
@@ -645,7 +676,9 @@ class Agent:
         if signals:
             await asyncio.gather(*(self.emit(signal) for signal in signals))
 
-    async def _apply_gates(self, signal: Signal) -> Signal | None:
+    async def _apply_gates(
+        self, signal: Signal, admitted: list[Callable[[], None]]
+    ) -> Signal | None:
         """Apply all gates in order. Record a signal one of them stops and return None."""
         current = signal
         for gate in self.gates:
@@ -656,7 +689,11 @@ class Agent:
                 # Fail closed: the signal is dropped and recorded, never dispatched.
                 self._gate_error_count += 1
                 self._trace(signal, gate.name, "error", start)
+                _forget(admitted)
                 await self._record_failure(signal, "gate_error", e)
+                # The cause stays in the dead-letter queue. It may hold what a gate looked up.
+                if not isinstance(signal, ToolCallSignal):
+                    self._fail_request(signal, f"its gate {gate.name!r} failed")
             else:
                 self._trace(signal, gate.name, "rejected" if result is None else "passed", start)
                 if result is not None:
@@ -664,9 +701,24 @@ class Agent:
                     continue
                 self._rejected_count += 1
                 self.dead_letters.add(signal, "gate_rejected", self.name)
+                self._note(signal, f"its gate {gate.name!r} stopped the request")
             await self._refuse_tool_call(signal, gate.name)
             return None
         return current
+
+    def _note(self, signal: Signal, note: str) -> None:
+        """Keep the reason a request may time out."""
+        waiter = self._waiting.get(signal.correlation_id)
+        if waiter is not None:
+            waiter.note = note
+
+    def _fail_request(self, signal: Signal, reason: str, cause: Exception | None = None) -> None:
+        """End the wait for a reply that will not come."""
+        waiter = self._waiting.get(signal.correlation_id)
+        if waiter is not None:
+            error = RequestError(self.name, reason)
+            error.__cause__ = cause
+            waiter.fail(error)
 
     async def _refuse_tool_call(self, signal: Signal, gate: str) -> None:
         """Answer a tool call no handler will see, so its caller does not wait in vain."""
@@ -703,9 +755,19 @@ class Agent:
                     await self._run_handler_with_middleware(handler, signal)
                 dispatched = True
 
-        if not dispatched:
-            logger.debug(
-                "Agent '%s': no handler for %s", self.name, type(signal).__name__
+        kind = type(signal)
+        if dispatched:
+            self._note(signal, "its handler finished without a reply")
+        else:
+            self._fail_request(signal, f"no handler for {kind.__name__}")
+        if not dispatched and not kind._handler_optional and kind not in self._warned_unhandled:
+            self._warned_unhandled.add(kind)
+            logger.warning(
+                "Agent '%s' has no handler for %s, so it was ignored. "
+                "Add one with @agent.on(%s), or drop it with a gate.",
+                self.name,
+                kind.__name__,
+                kind.__name__,
             )
 
     @staticmethod
@@ -768,7 +830,9 @@ class Agent:
     async def _process(self, signal: Signal) -> None:
         """Gate one signal, then dispatch it if every gate passes it."""
         start = time.monotonic()
-        gated = await self._apply_gates(signal)
+        admitted: list[Callable[[], None]] = []
+        with _collect_admitted(admitted):
+            gated = await self._apply_gates(signal, admitted)
         if gated is None:
             return
 
@@ -778,8 +842,12 @@ class Agent:
         async with self._dispatch_lock:
             try:
                 await self._dispatch(gated)
-            except Exception as e:
+            except BaseException as e:
+                _forget(admitted)
+                if not isinstance(e, Exception):
+                    raise
                 await self._record_failure(gated, "handler_error", e)
+                self._fail_request(gated, f"request failed: {type(e).__name__}: {e}", e)
                 return
 
         self._trace(signal, "dispatch", "processed", start)

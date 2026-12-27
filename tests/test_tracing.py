@@ -65,6 +65,35 @@ def test_max_spans():
     assert tracer.span_count == 5
 
 
+def test_lookups_match_the_spans_that_are_kept():
+    tracer = Tracer(max_spans=5)
+    for i in range(23):
+        tracer.record(f"t{i // 2}", f"s{i}", f"agent-{i % 3}", "g", "passed")
+    kept = [f"s{i}" for i in range(18, 23)]
+    by_trace = [s for t in ("t9", "t10", "t11") for s in tracer.get_trace(t)]
+    by_agent = [s for a in range(3) for s in tracer.get_agent_spans(f"agent-{a}")]
+    assert [s.signal_id for s in by_trace] == kept
+    assert sorted(s.signal_id for s in by_agent) == kept
+    assert tracer.get_trace("t0") == []
+    assert tracer.summary()["unique_traces"] == 3
+
+
+def test_a_full_tracer_is_as_fast_as_an_empty_one():
+    """Every mesh has a tracer. Each signal used to cost 100 times more once it filled up."""
+    tracer = Tracer(max_spans=10_000)
+
+    def cost() -> float:
+        start = time.process_time()
+        for i in range(1000):
+            tracer.record(f"t{i}", "s", "a", "g", "passed")
+        return time.process_time() - start
+
+    empty = min(cost() for _ in range(5))
+    while tracer.span_count < 10_000:
+        cost()
+    assert cost() < 20 * empty
+
+
 def test_summary():
     tracer = Tracer()
     tracer.record("t1", "s1", "a", "g", "passed")

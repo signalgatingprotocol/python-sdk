@@ -206,6 +206,11 @@ Request/response: agents can ask questions and wait for answers:
 response = await planner.request(TaskSignal(task="analyze data"), timeout=5.0)
 ```
 
+`mesh.request(worker, signal)` asks one agent directly. If that agent has no handler
+for the signal, or its gate or handler raises, the wait ends at once with an
+`AgentError` that says why. If it stays silent, the `TimeoutError` names the agent
+and, when known, the gate that stopped the request.
+
 **Restartable agents**: agents can be stopped and restarted with fresh inboxes:
 
 ```python
@@ -315,7 +320,8 @@ responses = await mesh.scatter(
 
 Scatter is all-or-nothing: if any target misses the deadline, it raises
 `asyncio.TimeoutError` naming every missing agent instead of returning ambiguous
-partial data. For custom partial-result policies, compose individual
+partial data. If a target fails, it raises that `AgentError` at once. For custom
+partial-result policies, compose individual
 `mesh.request()` tasks.
 
 Each scatter target must be unique, including when mixing agent objects and
@@ -360,7 +366,7 @@ result = await mesh.workflow(
 )
 ```
 
-**Race**: first response wins:
+**Race**: first response wins, and agents that fail are skipped:
 
 ```python
 # Try multiple strategies in parallel, take the fastest
@@ -483,6 +489,15 @@ await channel.send_wait(signal)   # Blocks until space is available
 channel = PriorityChannel(Signal, buffer_size=1000)
 ```
 
+An agent's inbox holds 1,000 signals unless you set `buffer_size`, and its gates run
+only when it gets to a signal. While it is busy, noise can fill the inbox and the next
+signal is refused with `ChannelFull`. Put the gate on the connection and noise never
+queues:
+
+```python
+mesh.connect(source, on_call, gate=Gate.by_priority(7))
+```
+
 ### Tracing
 
 Signal flow observability, in memory by default and exportable when you need to
@@ -559,7 +574,10 @@ mesh.add(planner)
 # planner can now call analyst.analyze before emitting its result.
 ```
 
-The loop is bounded by `max_tool_rounds` (default 4).
+The loop is bounded by `max_tool_rounds` (default 4). If the model asks for a tool it
+may not use, or gets the arguments wrong, the tool does not run and the model is told,
+so it can try again. If a tool fails, the run stops and the signal goes to the
+dead-letter queue. The tool's error is not sent to the model.
 
 #### LLM tool security
 

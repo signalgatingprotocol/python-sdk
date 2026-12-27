@@ -8,14 +8,15 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
-from signal_gating.agent import Agent, ToolCallSignal, ToolResultSignal, ToolSpec
-from signal_gating.errors import AgentError, ChannelClosed, MeshError
-from signal_gating.gate import Gate
+from signal_gating.agent import Agent, ToolCallSignal, ToolResultSignal, ToolSpec, _Waiter
+from signal_gating.errors import AgentError, ChannelClosed, ChannelFull, MeshError, RequestError
+from signal_gating.gate import Gate, _collect_admitted, _forget
 from signal_gating.signal import Signal
 from signal_gating.tracing import Tracer
 
@@ -78,6 +79,11 @@ class _PoolConnection:
     target: Agent | AgentPool
     gate: Gate | None = None
     route_tag: str = field(default_factory=lambda: f"pool_connect:{uuid4().hex}")
+
+
+def _fail(future: asyncio.Future[Signal], error: Exception) -> None:
+    if not future.done():
+        future.set_exception(error)
 
 
 class _PublishDestinationClosedError(Exception):
@@ -746,8 +752,14 @@ class Mesh:
                 )
             current = result
 
+        admitted: list[Callable[[], None]] = []
         if gate is not None:
-            gated = await gate.process(current)
+            try:
+                with _collect_admitted(admitted):
+                    gated = await gate.process(current)
+            except BaseException:
+                _forget(admitted)
+                raise
             if gated is None:
                 await self._record_event(
                     "edge_rejected",
@@ -779,9 +791,22 @@ class Mesh:
                 )
             current = gated
 
-        sent = send(current)
-        if isawaitable(sent):
-            await sent
+        try:
+            sent = send(current)
+            if isawaitable(sent):
+                await sent
+        except ChannelFull:
+            _forget(admitted)
+            if receiver is None:
+                raise
+            raise ChannelFull(
+                f"Agent {target!r} is full: {receiver.inbox.pending} signals are waiting. "
+                "Put its gate on the connection so noise never queues, "
+                "or give it a larger buffer_size."
+            ) from None
+        except BaseException:
+            _forget(admitted)
+            raise
 
         self.tracer.record(
             trace_id=current.trace_id,
@@ -1276,11 +1301,16 @@ class Mesh:
 
         Returns the number of subscribers that accepted the signal after
         interception. Blocked or closed subscribers do not abort delivery to
-        the remaining subscribers.
+        the remaining subscribers. If one cannot take the signal, the others
+        still get it, and then the first error is raised.
         This is fire-and-forget. The signal is sent to each subscriber's
         inbox without waiting for processing.
 
             count = await mesh.publish("events", AlertSignal(message="alert"))
+
+        Raises:
+            MeshError: If the topic does not exist.
+            ChannelFull: If a subscriber's inbox is full.
         """
         if topic not in self._topics:
             raise MeshError(f"Topic '{topic}' does not exist")
@@ -1288,6 +1318,7 @@ class Mesh:
         # mutate the list we are iterating.
         subscribers = list(self._topics[topic])
         delivered = 0
+        failure: Exception | None = None
         for subscriber in subscribers:
             if subscriber.inbox.closed:
                 # A stopped subscriber must not abort the broadcast for the
@@ -1322,8 +1353,16 @@ class Mesh:
                     subscriber.name,
                 )
                 continue
+            except Exception as error:
+                if failure is None:
+                    failure = error
+                else:
+                    logger.error("publish('%s') could not deliver a signal: %s", topic, error)
+                continue
             if outcome.delivered:
                 delivered += 1
+        if failure is not None:
+            raise failure
         return delivered
 
     def list_topics(self) -> dict[str, list[str]]:
@@ -1357,6 +1396,10 @@ class Mesh:
         matching correlation_id for the request to resolve. Both the request
         and correlated response cross the interceptor boundary; a blocked
         delivery raises ``MeshError`` immediately.
+
+        If the agent has no handler for the signal, or its gate or handler
+        raises, the wait ends at once with a ``RequestError``, which is both an
+        ``AgentError`` and a ``TimeoutError``.
 
             response = await mesh.request(analyst, TaskSignal(task="analyze"))
             print(response.metadata)
@@ -1401,6 +1444,7 @@ class Mesh:
                         future.set_exception(error)
 
         resolved._outbox.append(capture)
+        waiter = resolved._waiting[cid] = _Waiter(partial(_fail, future))
 
         async def operation() -> Signal:
             outcome = await self._deliver(
@@ -1422,7 +1466,15 @@ class Mesh:
 
         try:
             return await asyncio.wait_for(operation(), timeout=timeout)
+        except RequestError:
+            raise
+        except asyncio.TimeoutError as error:
+            raise asyncio.TimeoutError(
+                f"Agent {resolved.name!r} did not reply within {timeout:g}s"
+                + (f": {waiter.note}" if waiter.note else "")
+            ) from error
         finally:
+            resolved._waiting.pop(cid, None)
             try:
                 resolved._outbox.remove(capture)
             except ValueError:
@@ -1521,6 +1573,7 @@ class Mesh:
                     return capture
 
                 capture = _make_capture(future, target_cid, target.name)
+                target._waiting[target_cid] = _Waiter(partial(_fail, future))
                 target._outbox.append(capture)  # noqa: SLF001
                 capture_fns.append((target, capture))
 
@@ -1567,6 +1620,8 @@ class Mesh:
 
             try:
                 return await asyncio.wait_for(operation(), timeout=timeout)
+            except RequestError:
+                raise
             except asyncio.TimeoutError:
                 missing_targets = [
                     target.name
@@ -1595,6 +1650,7 @@ class Mesh:
                 elif not future.cancelled():
                     future.exception()
             for target, capture in capture_fns:
+                target._waiting.pop(f"{cid}:{target.name}", None)
                 try:
                     target._outbox.remove(capture)  # noqa: SLF001
                 except ValueError:
@@ -1700,9 +1756,9 @@ class Mesh:
         """Race a signal across multiple agents. First response wins.
 
         Sends the same signal to N agents in parallel and returns the
-        first allowed response received. Blocked sends and responses are
-        ignored while another candidate remains; if every candidate is
-        blocked, ``MeshError`` is raised immediately. All other pending
+        first allowed response received. Blocked sends and responses, and
+        agents that fail, are ignored while another candidate remains; if none
+        does, the first error is raised immediately. All other pending
         responses are discarded.
         This is THE competitive execution primitive for agent systems.
 
@@ -1741,7 +1797,15 @@ class Mesh:
             f"{cid}:{index}:{target.name}" for index, target in enumerate(resolved)
         ]
         remaining: set[str] = set(target_cids)
-        blocked_errors: list[MeshError] = []
+        failures: list[Exception] = []
+
+        def drop_candidate(candidate_id: str, error: Exception) -> None:
+            if candidate_id not in remaining:
+                return
+            remaining.remove(candidate_id)
+            failures.append(error)
+            if not remaining and not future.done():
+                future.set_exception(failures[0])
 
         def block_candidate(
             candidate_id: str,
@@ -1751,19 +1815,10 @@ class Mesh:
             target: str,
             action: str,
         ) -> None:
-            if candidate_id not in remaining:
-                return
-            remaining.remove(candidate_id)
-            blocked_errors.append(
-                self._delivery_error(
-                    outcome,
-                    source=source,
-                    target=target,
-                    action=action,
-                )
+            drop_candidate(
+                candidate_id,
+                self._delivery_error(outcome, source=source, target=target, action=action),
             )
-            if not remaining and not future.done():
-                future.set_exception(blocked_errors[0])
 
         for target, target_cid in zip(resolved, target_cids, strict=True):
 
@@ -1799,6 +1854,7 @@ class Mesh:
                 return capture
 
             capture = _make_capture(future, target_cid, target.name)
+            target._waiting[target_cid] = _Waiter(partial(drop_candidate, target_cid))
             target._outbox.append(capture)
             capture_fns.append((target, capture))
 
@@ -1842,7 +1898,16 @@ class Mesh:
 
         try:
             return await asyncio.wait_for(run_race(), timeout=timeout)
+        except RequestError:
+            raise
+        except asyncio.TimeoutError as error:
+            names = ", ".join(repr(target.name) for target in resolved)
+            raise asyncio.TimeoutError(
+                f"No agent replied within {timeout:g}s: {names}"
+            ) from error
         finally:
+            for target, target_cid in zip(resolved, target_cids, strict=True):
+                target._waiting.pop(target_cid, None)
             if not future.done():
                 future.cancel()
             elif not future.cancelled():

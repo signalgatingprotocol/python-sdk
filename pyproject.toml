@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "signal-gating"
-version = "0.1.0"
+version = "0.1.1"
 description = "Decide which events reach which agent, and keep a record of every decision."
 readme = "README.md"
 license = "Apache-2.0"
