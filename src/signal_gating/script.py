@@ -73,9 +73,11 @@ class CheckpointStore:
         return len(self._results)
 
     def get(self, key: str) -> Signal | None:
+        """The saved result of a step, or None if it has not finished."""
         return self._results.get(key)
 
     def put(self, key: str, script: str, phase: str, result: Signal) -> None:
+        """Save the result of a step, and append it to the file if the store has one."""
         self._results[key] = result
         if self._path is None:
             return
@@ -85,6 +87,12 @@ class CheckpointStore:
 
 
 class ScriptContext:
+    """What a script uses to run its steps: ``run``, ``fan_out`` and ``spawn``.
+
+    Each step is saved under a key made from the script, phase, signal and
+    target, so a script that is run again skips the steps it already finished.
+    """
+
     def __init__(self, script: Script, args: Any) -> None:
         self.args = args
         self._script = script
@@ -94,6 +102,7 @@ class ScriptContext:
 
     @asynccontextmanager
     async def phase(self, name: str) -> AsyncIterator[ScriptContext]:
+        """Name the steps inside the ``async with`` block, so other phases get other keys."""
         previous, self._phase = self._phase, name
         try:
             yield self
@@ -211,6 +220,20 @@ class ScriptContext:
 
 
 class Script:
+    """A workflow written as one async function, which can stop and resume.
+
+        async def review(ctx: ScriptContext) -> Signal:
+            draft = await ctx.run(writer, Topic(text=ctx.args))
+            return await ctx.run(editor, draft)
+
+        async with mesh:
+            result = await Script("review", mesh, review).run("gates")
+
+    Pass a ``CheckpointStore`` with a path to keep finished steps between runs.
+    ``max_concurrency`` limits the requests in flight and ``budget`` limits the
+    requests in one run.
+    """
+
     def __init__(
         self,
         name: str,
@@ -230,5 +253,10 @@ class Script:
         self._store = store if store is not None else CheckpointStore()
 
     async def run(self, args: Any = None) -> Any:
+        """Run the function with ``args`` as ``ctx.args`` and return what it returns.
+
+        Raises:
+            BudgetExceeded: If the run needs more requests than ``budget``.
+        """
         self._spent = 0
         return await self._fn(ScriptContext(self, args))

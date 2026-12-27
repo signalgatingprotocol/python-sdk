@@ -108,6 +108,7 @@ class Receipt:
         metadata: dict[str, Any] | None = None,
         timestamp: float | None = None,
     ) -> Receipt:
+        """Record one delivery of a signal, with the digest that ``verify()`` checks."""
         core: dict[str, Any] = {
             "trace_id": signal.trace_id,
             "signal_id": signal.id,
@@ -196,6 +197,7 @@ class Receipt:
         return False
 
     def to_dict(self) -> dict[str, Any]:
+        """The receipt as a JSON-safe dictionary, one line of an exported trajectory."""
         return asdict(self)
 
 
@@ -229,6 +231,7 @@ class TrajectoryRecorder:
 
     @property
     def receipts(self) -> list[Receipt]:
+        """Every receipt recorded so far, oldest first."""
         return list(self._receipts)
 
     def trajectories(self) -> dict[str, list[Receipt]]:
@@ -317,6 +320,7 @@ class TrajectoryRecorder:
         )
 
     def clear(self) -> None:
+        """Forget every receipt."""
         self._receipts.clear()
 
 
@@ -354,6 +358,7 @@ class ReplayResult:
 
     @property
     def actions(self) -> dict[str, int]:
+        """How many receipts ended in each action."""
         counts: dict[str, int] = {}
         for delivery in self.deliveries:
             counts[delivery.action] = counts.get(delivery.action, 0) + 1
@@ -361,6 +366,7 @@ class ReplayResult:
 
     @property
     def trace_ids(self) -> tuple[str, ...]:
+        """Each trace that was replayed, once, in order."""
         return tuple(dict.fromkeys(delivery.trace_id for delivery in self.deliveries))
 
 
@@ -405,6 +411,7 @@ class TrajectoryReplayRunner:
 
     @property
     def receipts(self) -> list[Receipt]:
+        """The receipts this runner replays, in order."""
         return list(self._receipts)
 
     def replayable_receipts(

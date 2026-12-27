@@ -23,7 +23,7 @@ The Makefile defines the checks once:
 | `make smoke` | Package checks, wheel installation, version check, installed demo |
 
 Run the smoke target in a virtual environment. CI runs `make check` on Python
-3.10 through 3.14 and `make smoke` on Python 3.14. The release workflow retains
+3.10 through 3.15 and `make smoke` on Python 3.15. The release workflow retains
 the `pypi` environment requirement, release-tag check, and trusted publishing.
 
 Improve the system by turning actual failures into regression tests and updating

@@ -213,3 +213,19 @@ async def test_policy_required_approval_gates_tool_execution(approval_policy, ri
     assert executed == ([value] if approved else [])
     assert len(engine.records) == 1
     assert engine.records[0].decision == (Decision.ALLOW if approved else Decision.DENY).value
+
+
+async def test_policy_dry_run_gate_admits_calls_its_rules_would_deny():
+    from signal_gating.agent import ToolCallSignal
+
+    engine = engine_from_policy(
+        load_policy_from_dict(_policy_dict()),
+        tool_risks={"read_file": ToolRisk(RiskLevel.READ, (), 1.0)},
+        dry_run=True,
+    )
+    gate = engine.as_gate("worker")
+    for tool in ("read_file", "write_file"):
+        signal = ToolCallSignal(tool_name=tool)
+        assert await gate.process(signal) is signal
+
+    assert [r.decision for r in engine.records] == ["would_allow", "would_deny"]

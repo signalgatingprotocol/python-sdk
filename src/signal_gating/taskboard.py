@@ -61,6 +61,8 @@ class _ResultSignal(Signal):
 
 
 class TaskOpened(_PayloadSignal):
+    """A task was added to the board."""
+
     __signal_type__: ClassVar[str] = "sgp.task.opened"
     task_id: str = ""
     brief: str = ""
@@ -68,12 +70,16 @@ class TaskOpened(_PayloadSignal):
 
 
 class TaskClaimed(Signal):
+    """A member took a task."""
+
     __signal_type__: ClassVar[str] = "sgp.task.claimed"
     task_id: str = ""
     member: str = ""
 
 
 class TaskReleased(Signal):
+    """A member gave a task back, with the reason. It can be claimed again."""
+
     __signal_type__: ClassVar[str] = "sgp.task.released"
     task_id: str = ""
     member: str = ""
@@ -81,6 +87,8 @@ class TaskReleased(Signal):
 
 
 class TaskCompleted(_ResultSignal):
+    """A member finished a task, with its result."""
+
     __signal_type__: ClassVar[str] = "sgp.task.completed"
     task_id: str = ""
     member: str = ""
@@ -101,6 +109,13 @@ class Task:
 
 
 class TaskBoard:
+    """A shared list of tasks that members claim, finish or give back.
+
+    Every change is an event in a hash-chained log. The board can be rebuilt
+    from that log, and an edited or reordered log is refused. ``open_gate`` and
+    ``complete_gate`` can refuse a new task or a result.
+    """
+
     def __init__(
         self,
         name: str,
@@ -123,6 +138,7 @@ class TaskBoard:
 
     @property
     def events(self) -> list[Signal]:
+        """Every event so far, oldest first."""
         return list(self._events)
 
     @property
@@ -145,6 +161,7 @@ class TaskBoard:
         return lambda: self._observers.remove(fn)
 
     def export_jsonl(self, path: str | Path) -> int:
+        """Write the log to a file, one event per line, and return how many were written."""
         with open(path, "w", encoding="utf-8") as fh:
             for record in self._records:
                 fh.write(json.dumps(record, sort_keys=True) + "\n")
@@ -154,6 +171,14 @@ class TaskBoard:
     def load_jsonl(
         cls, path: str | Path, *, release_in_progress: bool = True
     ) -> TaskBoard:
+        """Rebuild a board from an exported log.
+
+        Tasks that were in progress are released, unless ``release_in_progress`` is
+        False. Gates are not restored.
+
+        Raises:
+            SignalSerializationError: If the log was edited or reordered.
+        """
         board = cls(Path(path).stem)
         prev = _GENESIS
         with open(path, encoding="utf-8") as fh:
@@ -184,12 +209,15 @@ class TaskBoard:
         return board
 
     def task(self, task_id: str) -> Task:
+        """Look up one task. Raises ``KeyError`` if there is none with that id."""
         return self._tasks[task_id]
 
     def tasks(self) -> list[Task]:
+        """Every task, in the order they were opened."""
         return list(self._tasks.values())
 
     def claimable(self) -> list[Task]:
+        """Tasks that can start now, highest priority first: pending, with every dependency done."""
         return sorted(
             (
                 t
@@ -210,6 +238,12 @@ class TaskBoard:
         priority: int = 0,
         payload: Mapping[str, Any] | None = None,
     ) -> str:
+        """Add a task and return its id. It waits for the tasks in ``depends_on``.
+
+        Raises:
+            TaskRejected: If ``open_gate`` refuses it.
+            ValueError: If a dependency is not on the board.
+        """
         event = TaskOpened(
             task_id=uuid4().hex,
             brief=brief,
@@ -227,6 +261,7 @@ class TaskBoard:
         return event.task_id
 
     async def claim(self, member: str, task_id: str | None = None) -> Task | None:
+        """Take the most urgent claimable task, or the one named. Returns None if there is none."""
         async with self._lock:
             pool = self.claimable()
             if task_id is not None:
@@ -248,6 +283,12 @@ class TaskBoard:
     async def complete(
         self, task_id: str, member: str, *, result: Mapping[str, Any] | None = None
     ) -> None:
+        """Finish a task the member has claimed.
+
+        Raises:
+            TaskRejected: If ``complete_gate`` refuses the result.
+            ValueError: If the member is not the one working on the task.
+        """
         opened = self._opened.get(task_id)
         if opened is None:
             raise ValueError(f"unknown task {task_id!r}")
@@ -265,6 +306,11 @@ class TaskBoard:
             self._append(event)
 
     async def release(self, task_id: str, member: str, *, reason: str = "") -> None:
+        """Give back a task the member has claimed, so that anyone can claim it.
+
+        Raises:
+            ValueError: If the member is not the one working on the task.
+        """
         opened = self._opened.get(task_id)
         if opened is None:
             raise ValueError(f"unknown task {task_id!r}")

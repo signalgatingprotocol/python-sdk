@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from inspect import isawaitable
 from typing import Any
 
@@ -23,6 +24,19 @@ from signal_gating.signal import Signal
 GateFn = Callable[[Signal], Signal | None | Awaitable[Signal | None]]
 GateFactory = Callable[[], "Gate"]
 _EXECUTION_ATTRIBUTES = frozenset({"_fn", "_factory"})
+
+# Set by a serial caller (an agent's run loop) while a signal is in its gates.
+# A gate that is about to wait for later signals calls it, so the caller can
+# move on to the next signal instead of blocking behind the wait.
+_release_caller: ContextVar[Callable[[], None] | None] = ContextVar(
+    "signal_gating_release_caller", default=None
+)
+
+
+def _release() -> None:
+    release = _release_caller.get()
+    if release is not None:
+        release()
 
 
 def _with_factory(gate: Gate, factory: GateFactory) -> Gate:
@@ -139,10 +153,18 @@ class Gate:
         self._factory = _factory
 
     async def process(self, signal: Signal) -> Signal | None:
-        """Process a signal through this gate. Returns None if rejected."""
+        """Process a signal through this gate. Returns None if rejected.
+
+        Raises ``TypeError`` if the gate returns anything but a signal or None.
+        """
         result = self._fn(signal)
         if isawaitable(result):
             result = await result
+        if result is not None and not isinstance(result, Signal):
+            raise TypeError(
+                f"Gate {self.name!r} returned {type(result).__name__}; return the signal "
+                "to pass it or None to drop it. For a yes/no rule, use Gate.filter."
+            )
         return result
 
     def fork(self) -> Gate:
@@ -292,30 +314,45 @@ class Gate:
 
     @classmethod
     def deduplicate(cls, window: float = 60.0, name: str = "dedup") -> Gate:
-        """Create a gate that drops duplicate signals within a time window."""
-        if window < 0:
+        """Create a gate that drops repeats of a signal within ``window`` seconds.
+
+        Two signals are the same when their type and every field match, apart
+        from ``id``, ``timestamp`` and ``trace_id``. The window runs from when
+        the first one reached the gate, and a dropped repeat does not extend it.
+
+        Raises:
+            ValueError: If ``window`` is negative or not a number.
+        """
+        return cls._deduplicate(window, name, lambda _: time.monotonic())
+
+    @classmethod
+    def _deduplicate(cls, window: float, name: str, clock: Callable[[Signal], float]) -> Gate:
+        if not window >= 0:  # Also catches NaN, which would admit every repeat.
             raise ValueError("window must be >= 0")
-        seen: dict[str, float] = {}
+        seen: dict[str, float] = {}  # In arrival order, so the oldest entries come first.
         lock = asyncio.Lock()
 
         async def fn(signal: Signal) -> Signal | None:
             async with lock:
-                now = time.monotonic()
-                # Evict expired entries
-                expired = [k for k, t in seen.items() if now - t > window]
-                for k in expired:
-                    del seen[k]
-                # Check for duplicate
+                now = clock(signal)
+                while seen:
+                    oldest = next(iter(seen))
+                    if abs(now - seen[oldest]) <= window:
+                        break
+                    del seen[oldest]
                 content = signal.model_dump_json(exclude={"id", "timestamp", "trace_id"})
                 key = f"{type(signal).__name__}:{content}"
                 if key in seen:
-                    return None
+                    # A clock read from the signals can step back, as in a newest-first log.
+                    if abs(now - seen[key]) <= window:
+                        return None
+                    del seen[key]
                 seen[key] = now
                 return signal
 
         return _with_factory(
             cls(fn, name=name),
-            lambda: cls.deduplicate(window, name=name),
+            lambda: cls._deduplicate(window, name, clock),
         )
 
     @classmethod
@@ -329,7 +366,7 @@ class Gate:
 
     @classmethod
     def by_priority(cls, min_priority: int = 0, name: str = "priority_filter") -> Gate:
-        """Create a gate that only passes signals above a priority threshold."""
+        """Create a gate that passes signals with a priority of ``min_priority`` or higher."""
         return cls.filter(lambda s: s.priority >= min_priority, name=name)
 
     @classmethod
@@ -766,28 +803,30 @@ class Gate:
         during the wait, the timer resets. Only the last signal in a burst
         passes through. Essential for noisy signal sources.
 
+        In an agent's gates, the wait releases the agent's loop, so signals
+        already queued behind it reach the gate and the burst coalesces.
+
             gate = Gate.debounce(0.5)  # Wait 500ms of silence before passing
         """
         if seconds < 0:
             raise ValueError("seconds must be >= 0")
-        state: dict[str, Any] = {"last_signal": None, "last_time": 0.0}
-        lock = asyncio.Lock()
+        waiting: asyncio.Future[None] | None = None
 
         async def fn(signal: Signal) -> Signal | None:
-            async with lock:
-                now = time.monotonic()
-                state["last_signal"] = signal
-                state["last_time"] = now
+            nonlocal waiting
+            if waiting is not None and not waiting.done():
+                waiting.set_result(None)  # Drop the older signal now.
+            superseded = waiting = asyncio.get_running_loop().create_future()
 
-            # Wait for quiet period
-            await asyncio.sleep(seconds)
-
-            async with lock:
-                # Only pass if no newer signal arrived
-                if state["last_time"] <= now:
-                    result: Signal | None = state["last_signal"]
-                    return result
-                return None
+            # Let a serial caller deliver the rest of the burst while we wait;
+            # otherwise every queued signal would wait its turn and pass.
+            _release()
+            try:
+                await asyncio.wait({superseded}, timeout=seconds)
+            finally:
+                if waiting is superseded:
+                    waiting = None
+            return None if superseded.done() else signal
 
         return _with_factory(
             cls(fn, name=name),

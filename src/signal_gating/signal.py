@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import time
+import warnings
 from collections.abc import Mapping
+from difflib import get_close_matches
 from types import MappingProxyType
 from typing import Any, ClassVar, TypeVar
 from uuid import uuid4
@@ -15,6 +17,9 @@ from signal_gating._immutable import deep_freeze, deep_thaw
 from signal_gating.registry import _auto_register, from_wire, to_wire, wire_type_of
 
 T = TypeVar("T", bound="Signal")
+
+# Python remembers every distinct warning, so names from outside must run out.
+_warnings_left = iter(range(1000))
 
 
 class Signal(BaseModel):
@@ -28,6 +33,10 @@ class Signal(BaseModel):
 
     Signals are immutable by design. Nested mappings, lists, and sets are frozen
     too. Use `evolve()` to create modified copies.
+
+    A field the class does not have is ignored with a warning that names it, so
+    a misspelled ``priority`` does not go unnoticed. Set ``extra`` in
+    ``model_config`` to allow or forbid such fields instead.
     """
 
     id: str = Field(default_factory=lambda: uuid4().hex)
@@ -40,6 +49,35 @@ class Signal(BaseModel):
     metadata: Mapping[str, Any] = Field(default_factory=dict, validate_default=True)
 
     model_config = {"frozen": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _warn_about_unknown_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict) and not data.keys() <= cls.model_fields.keys():
+            for name in cls._unknown_fields(data)[:3]:
+                if next(_warnings_left, None) is None:
+                    break
+                close = get_close_matches(name, cls.model_fields, 1)
+                hint = f" Did you mean {close[0]!r}?" if close else ""
+                warnings.warn(
+                    f"{cls.__name__} has no field {name!r}, so it was ignored.{hint}",
+                    UserWarning,
+                    stacklevel=3,
+                )
+        return data
+
+    @classmethod
+    def _unknown_fields(cls, data: Mapping[str, Any]) -> list[str]:
+        """Names pydantic would silently drop. Empty if the class sets its own rule."""
+        if cls.model_config.get("extra"):
+            return []
+        known = set(cls.model_fields)
+        for field in cls.model_fields.values():
+            alias = field.validation_alias or field.alias
+            if alias is not None and not isinstance(alias, str):
+                return []  # A path or a choice of names, which pydantic resolves itself.
+            known.add(alias or "")
+        return [name for name in data if name not in known]
 
     @field_validator("metadata", mode="after")
     @classmethod

@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 
 class Decision(str, Enum):
+    """What a policy decided about a tool call."""
+
     ALLOW = "allow"
     DENY = "deny"
     REQUIRE_APPROVAL = "require_approval"
@@ -58,6 +60,8 @@ Approver = Callable[[ApprovalRequest], bool]
 
 @dataclass(slots=True)
 class AuditRecord:
+    """One decision, as kept in ``PolicyEngine.records`` and written to the audit file."""
+
     timestamp: float
     tool_name: str
     agent_name: str
@@ -208,6 +212,7 @@ class PolicyEngine:
 
     @property
     def records(self) -> list[AuditRecord]:
+        """Every decision so far, oldest first."""
         return list(self._records)
 
     def denial_rate(self) -> float:
@@ -231,6 +236,10 @@ class PolicyEngine:
 
             engine = PolicyEngine(max_auto_approve=RiskLevel.READ)
             worker = Agent("worker", gates=[engine.as_gate("worker")])
+
+        With ``dry_run=True`` the gate is shadow mode: it audits what it
+        would decide and admits every call, so a policy can be measured
+        against live traffic before it blocks anything.
         """
         from signal_gating.agent import ToolCallSignal
         from signal_gating.gate import Gate
@@ -244,7 +253,7 @@ class PolicyEngine:
                     arguments=deep_thaw(signal.arguments),
                     agent_name=agent_name,
                 )
-                return decision in (Decision.ALLOW, Decision.WOULD_ALLOW)
+                return engine.dry_run or decision is Decision.ALLOW
             return True
 
         return Gate.filter(_check, name="policy_enforcement")

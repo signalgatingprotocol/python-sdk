@@ -258,6 +258,7 @@ class Tracer:
 
     @property
     def span_count(self) -> int:
+        """How many spans the tracer is holding."""
         return len(self._spans)
 
     def summary(self) -> dict[str, Any]:

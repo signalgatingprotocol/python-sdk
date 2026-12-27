@@ -30,6 +30,10 @@ def test_source_distribution_excludes_private_continuation_records(tmp_path):
     private.mkdir(parents=True)
     (private / ".gitignore").write_text("*\n")
     (private / "private-continuation.txt").write_text("synthetic private continuation marker\n")
+    notes = project / "docs" / "superpowers" / "plans"
+    notes.mkdir(parents=True)
+    (notes / "plan.md").write_text("synthetic working note\n")
+    (project / "docs" / "reference.md").write_text("synthetic reference\n")
     output = tmp_path / "dist"
     result = subprocess.run(
         [sys.executable, "-m", "hatchling", "build", "-t", "sdist", "-d", str(output)],
@@ -42,7 +46,8 @@ def test_source_distribution_excludes_private_continuation_records(tmp_path):
     with tarfile.open(next(output.glob("*.tar.gz"))) as archive:
         names = archive.getnames()
     assert any(name.endswith("/src/signal_gating/executive/cli.py") for name in names)
-    assert not any("/.superpowers/" in name for name in names)
+    assert any(name.endswith("/docs/reference.md") for name in names)
+    assert not any("superpowers" in name for name in names)
 
 
 @pytest.fixture(scope="module")
@@ -153,6 +158,7 @@ print(json.dumps({'entries': entries, 'legacy': core.__all__,
     assert not result.stderr
 
 
+@pytest.mark.slow
 def test_installed_demo_completes_and_restart_inspection_is_readonly(installed, tmp_path):
     demo = tmp_path / "demo"
     completed = invoke(installed, tmp_path, "demo", "--store", demo)
