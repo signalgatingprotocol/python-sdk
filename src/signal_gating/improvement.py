@@ -130,6 +130,8 @@ class Focus:
 
 @dataclass(frozen=True)
 class EvaluationReport(Generic[OutputT]):
+    """How one candidate scored, for each case and for each objective."""
+
     candidate_id: str
     objectives: tuple[Objective, ...]
     cases: tuple[CaseResult[OutputT], ...]
@@ -144,10 +146,12 @@ class EvaluationReport(Generic[OutputT]):
 
     @property
     def target_met(self) -> bool:
+        """Whether every objective reached its target."""
         return all(self.dimension_scores[item.name] >= item.target for item in self.objectives)
 
     @property
     def progress(self) -> float:
+        """How close the candidate is to every target, from 0 to 1, by weight."""
         total_weight = sum(item.weight for item in self.objectives)
         return sum(
             item.weight
@@ -156,6 +160,11 @@ class EvaluationReport(Generic[OutputT]):
         ) / total_weight
 
     def focus(self) -> Focus:
+        """The objective furthest from its target, with its weakest cases first.
+
+        Raises:
+            EvaluationError: If every objective already meets its target.
+        """
         if self.target_met:
             raise EvaluationError("all objectives already meet target")
         objective = max(
@@ -240,6 +249,11 @@ class EvaluationSuite(Generic[CandidateT, InputT, OutputT]):
     async def evaluate(
         self, candidate: CandidateT, *, candidate_id: str
     ) -> EvaluationReport[OutputT]:
+        """Run every case ``samples`` times and score the results.
+
+        Raises:
+            EvaluationError: If a case fails or its assessment is incomplete.
+        """
         if not candidate_id:
             raise ValueError("candidate_id must not be empty")
         total_jobs = len(self.cases) * self.samples
@@ -344,6 +358,8 @@ class EvaluationSuite(Generic[CandidateT, InputT, OutputT]):
 
 @dataclass(frozen=True)
 class Regression:
+    """A score that fell by more than its tolerance."""
+
     scope: str
     dimension: str
     case_id: str
@@ -353,9 +369,11 @@ class Regression:
 
     @property
     def delta(self) -> float:
+        """The change in score. Negative means worse."""
         return self.candidate - self.baseline
 
     def to_dict(self) -> dict[str, Any]:
+        """The regression as a JSON-safe dictionary."""
         return {
             "scope": self.scope,
             "dimension": self.dimension,
@@ -367,6 +385,7 @@ class Regression:
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> Regression:
+        """Rebuild a regression from ``to_dict()``."""
         return cls(
             scope=str(value["scope"]),
             dimension=str(value["dimension"]),
@@ -379,6 +398,8 @@ class Regression:
 
 @dataclass(frozen=True)
 class Comparison:
+    """Whether a candidate beat the baseline, and what got worse."""
+
     accepted: bool
     progress_delta: float
     focus_delta: float
@@ -406,6 +427,11 @@ class AcceptancePolicy:
         candidate: EvaluationReport[Any],
         focus: Focus,
     ) -> Comparison:
+        """Decide whether the candidate replaces the baseline.
+
+        Raises:
+            EvaluationError: If the two reports cover different cases or objectives.
+        """
         if baseline.objectives != candidate.objectives:
             raise EvaluationError("cannot compare reports with different objective contracts")
         baseline_cases = {item.case_id: item for item in baseline.cases}
@@ -462,6 +488,8 @@ class AcceptancePolicy:
 
 @dataclass(frozen=True)
 class ImprovementRecord:
+    """One attempt: what it aimed at, how it scored and whether it was accepted."""
+
     iteration: int
     incumbent_id: str
     candidate_id: str
@@ -510,6 +538,7 @@ class ImprovementRecord:
         object.__setattr__(self, "regressions", tuple(self.regressions))
 
     def to_dict(self) -> dict[str, Any]:
+        """The record as a JSON-safe dictionary."""
         return {
             "iteration": self.iteration,
             "incumbent_id": self.incumbent_id,
@@ -537,6 +566,7 @@ class ImprovementRecord:
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> ImprovementRecord:
+        """Rebuild a record from ``to_dict()``."""
         return cls(
             iteration=int(value["iteration"]),
             incumbent_id=str(value["incumbent_id"]),
@@ -637,13 +667,16 @@ class ImprovementHistory:
 
     @property
     def records(self) -> tuple[ImprovementRecord, ...]:
+        """The attempts that are kept, oldest first."""
         return tuple(self._records)
 
     @property
     def head_digest(self) -> str:
+        """Digest of the newest record. Store it elsewhere to notice a shortened file."""
         return self._head_digest
 
     def append(self, record: ImprovementRecord) -> None:
+        """Save one attempt, then drop old ones if the history is over its limits."""
         core = {
             "seq": len(self._records),
             "prev": self._head_digest,
@@ -778,6 +811,8 @@ class ImprovementEvent(Signal):
 
 @dataclass(frozen=True)
 class ImprovementContext(Generic[CandidateT, OutputT]):
+    """What the improver gets: the best candidate so far, its report and what to fix next."""
+
     iteration: int
     incumbent: CandidateT
     report: EvaluationReport[OutputT]
@@ -787,6 +822,8 @@ class ImprovementContext(Generic[CandidateT, OutputT]):
 
 @dataclass(frozen=True)
 class ImprovementResult(Generic[CandidateT, OutputT]):
+    """The best candidate, its report, every attempt and why the run stopped."""
+
     incumbent: CandidateT
     report: EvaluationReport[OutputT]
     records: tuple[ImprovementRecord, ...]
@@ -825,6 +862,11 @@ class ImprovementLoop(Generic[CandidateT, InputT, OutputT]):
     async def run(
         self, initial: CandidateT, *, max_iterations: int = 10
     ) -> ImprovementResult[CandidateT, OutputT]:
+        """Improve ``initial`` until it meets every target or runs out of tries.
+
+        ``stop_reason`` on the result is ``target_met``, ``improver_stopped`` or
+        ``budget_exhausted``.
+        """
         if max_iterations < 0:
             raise ValueError("max_iterations must be >= 0")
         trace_id = uuid4().hex

@@ -8,6 +8,22 @@ documented stable core may still change during the `0.x` series.
 
 ### Fixed
 
+- `Gate.deduplicate` no longer slows down as it remembers more signals. A file
+  of 20,000 different events took 8.5 seconds and now takes 0.4.
+- `Gate.deduplicate` rejects a window that is not a number. It used to admit
+  every repeat.
+- A policy rule must now say one thing. A rule with both `allow: true` and
+  `deny: true` used to allow, and `allow: "yes"`, or no action at all, used to
+  deny without a word. Policy errors name the file and the rule, and a denial
+  names the rule that made it. A default denial used to claim that a rule matched.
+- Handlers can be plain functions, as tools and hooks already could. One used to
+  run and then be recorded as failed.
+- A signal field the class does not have, such as `prioirty=9`, is now named in a
+  warning. It used to be dropped, which left the priority at 0.
+- Emitting from an agent with no connections, or sending into a mesh that is not
+  running, now logs a warning the first time. Both used to say nothing.
+- The package now asks for Pydantic 2.7 or newer. It has never worked on older
+  versions, though it said it did.
 - A tool call blocked by a gate on the target agent, such as
   `PolicyEngine.as_gate()`, now fails at once with an `AgentError` that names
   the gate. It used to wait out the full timeout, 30 seconds by default, and
@@ -41,6 +57,8 @@ documented stable core may still change during the `0.x` series.
 
 ### Changed
 
+- Python 3.15 is supported and tested.
+- Every public class, method and property has a docstring, and a test keeps it so.
 - The README is now a one-screen front page: install, quick start, the
   runnable proof, module status and what is not established. The full guide
   moved unchanged to `docs/reference.md`. A test runs every README Python
@@ -59,7 +77,8 @@ documented stable core may still change during the `0.x` series.
 ### Added
 
 - `signal-gating`, one command for the shell. `demo` runs the built-in proof,
-  `filter` runs your own JSON events through the priority and dedup gates, and
+  `filter` runs your own JSON events through the priority and dedup gates, with
+  fields read from nested objects and a saved log judged by its own clock, and
   `policy` checks a tool policy file or prints its decision for one tool.
   `signal-gating-demo` still works.
 - Experimental executive kernel (`signal_gating.executive`): durable goals, bounded worker episodes, scoped local actions, evidence verification, owner controls, and crash recovery. Use is optional, and the kernel stays separate from the stable core in `signal_gating.core`. See `docs/executive-kernel.md`.
@@ -133,5 +152,5 @@ integration surface for early adopters.
 
 ### Requirements
 
-- Python 3.10 through 3.14.
-- Pydantic 2 or newer.
+- Python 3.10 through 3.15.
+- Pydantic 2.7 or newer.

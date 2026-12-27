@@ -37,6 +37,7 @@ class Policy:
 
     def matches(self, rule: PolicyRule, tool_name: str, agent_name: str,
                 risk: RiskLevel | None) -> bool:
+        """Whether a call meets every condition the rule sets. A rule that sets none matches all."""
         if rule.tool_patterns and not any(
             fnmatch.fnmatch(tool_name, p) for p in rule.tool_patterns
         ):
@@ -54,14 +55,17 @@ class Policy:
         risk: RiskLevel | None = None,
     ) -> Decision:
         """First matching rule wins; otherwise the default applies."""
-        for rule in self.rules:
+        number = self._deciding_rule(tool_name, agent_name, risk)
+        return Decision(self.default if number is None else self.rules[number - 1].action)
+
+    def _deciding_rule(
+        self, tool_name: str, agent_name: str, risk: RiskLevel | None
+    ) -> int | None:
+        """Number of the first matching rule, counting from 1, or None for the default."""
+        for number, rule in enumerate(self.rules, 1):
             if self.matches(rule, tool_name, agent_name, risk):
-                if rule.action == "allow":
-                    return Decision.ALLOW
-                if rule.action == "require_approval":
-                    return Decision.REQUIRE_APPROVAL
-                return Decision.DENY
-        return Decision.ALLOW if self.default == "allow" else Decision.DENY
+                return number
+        return None
 
 
 def _parse_risk_levels(raw: Any) -> tuple[RiskLevel, ...]:
@@ -88,12 +92,38 @@ def _reject_unknown_keys(where: str, data: Any, known: set[str]) -> None:
         raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
 
 
+def _names(where: str, raw: Any) -> tuple[str, ...]:
+    names = raw if isinstance(raw, list) else [raw] if raw else []
+    for name in names:
+        if not isinstance(name, str):  # YAML reads a bare on, off, yes or no as a boolean.
+            raise ValueError(f"{where} must be names, got {name!r}; quote it")
+    return tuple(names)
+
+
+def _action(where: str, rule: dict[str, Any]) -> str:
+    """The one action a rule takes. ``allow: false`` on its own is a deny."""
+    given = [action for action in ("allow", "deny", "require_approval") if action in rule]
+    for action in given:
+        if not isinstance(rule[action], bool):
+            raise ValueError(f"{where} {action} must be true or false, got {rule[action]!r}")
+    if not given:
+        raise ValueError(f"{where} needs one of allow, deny or require_approval")
+    chosen = [action for action in given if rule[action]]
+    if len(chosen) > 1:
+        raise ValueError(f"{where} sets both {' and '.join(chosen)}")
+    return chosen[0] if chosen else "deny"
+
+
 def load_policy_from_dict(data: dict[str, Any]) -> Policy:
     """Compile a policy mapping. Raises ``ValueError`` if any part is not understood."""
     _reject_unknown_keys(
         "policy", data, {"version", "name", "default", "max_auto_approve", "rules"}
     )
-    version = int(data.get("version", 1))
+    version = data.get("version", 1)
+    if isinstance(version, str) and version.isdecimal():
+        version = int(version)
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise ValueError(f"policy version must be a whole number, got {version!r}")
     name = str(data.get("name", "unnamed"))
     default = str(data.get("default", "deny")).lower()
     if default not in ("allow", "deny"):
@@ -108,28 +138,25 @@ def load_policy_from_dict(data: dict[str, Any]) -> Policy:
     max_auto = _risk_level(data.get("max_auto_approve", "READ"))
 
     rules: list[PolicyRule] = []
-    for number, raw_rule in enumerate(data.get("rules", []) or [], 1):
+    raw_rules = data.get("rules") or []
+    if not isinstance(raw_rules, list):
+        raise ValueError("policy rules must be a list")
+    for number, raw_rule in enumerate(raw_rules, 1):
+        where = f"rule {number}"
         _reject_unknown_keys(
-            f"rule {number}", raw_rule, {"match", "allow", "deny", "require_approval", "approver"}
+            where, raw_rule, {"match", "allow", "deny", "require_approval", "approver"}
         )
-        match = raw_rule.get("match", {}) or {}
-        _reject_unknown_keys(f"rule {number} match", match, {"tools", "agents", "risk"})
-        tools = match.get("tools", []) or []
-        agents = match.get("agents", []) or []
-        action = "deny"
-        approver_name = ""
-        if raw_rule.get("allow") is True:
-            action = "allow"
-        elif raw_rule.get("require_approval") is True:
-            action = "require_approval"
-            approver_name = str(raw_rule.get("approver", ""))
+        match = raw_rule.get("match") or {}
+        _reject_unknown_keys(f"{where} match", match, {"tools", "agents", "risk"})
+        action = _action(where, raw_rule)
+        approver = raw_rule.get("approver", "") if action == "require_approval" else ""
         rules.append(
             PolicyRule(
-                tool_patterns=tuple(tools if isinstance(tools, list) else [tools]),
-                agent_patterns=tuple(agents if isinstance(agents, list) else [agents]),
+                tool_patterns=_names(f"{where} tools", match.get("tools")),
+                agent_patterns=_names(f"{where} agents", match.get("agents")),
                 risk_levels=_parse_risk_levels(match.get("risk")),
                 action=action,
-                approver_name=approver_name,
+                approver_name=str(approver),
             )
         )
     return Policy(
@@ -139,12 +166,25 @@ def load_policy_from_dict(data: dict[str, Any]) -> Policy:
 
 
 def load_policy(path: str | Path) -> Policy:
-    """Load a policy from a YAML file."""
-    with Path(path).open(encoding="utf-8") as f:
-        data = yaml.safe_load(f)
-    if not isinstance(data, dict):
-        raise ValueError(f"Policy file {path} must contain a YAML mapping")
-    return load_policy_from_dict(data)
+    """Load a policy from a YAML file.
+
+    Raises:
+        OSError: If the file cannot be read.
+        ValueError: If any part of it is not understood. The message starts
+            with the path and names the rule.
+    """
+    try:
+        with Path(path).open(encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        if not isinstance(data, dict):
+            raise ValueError("must contain a YAML mapping")
+        return load_policy_from_dict(data)
+    except yaml.MarkedYAMLError as error:
+        mark = error.problem_mark
+        at = f"line {mark.line + 1}, column {mark.column + 1}: " if mark else ""
+        raise ValueError(f"{path}: {at}{error.problem}") from error
+    except (ValueError, yaml.YAMLError) as error:
+        raise ValueError(f"{path}: {error}") from error
 
 
 def engine_from_policy(
@@ -180,6 +220,8 @@ def engine_from_policy(
         risk = engine._registry.get(tool_name)
         level = risk.level if risk else None
         verdict = policy.decide(tool_name, agent_name, level)
+        number = policy._deciding_rule(tool_name, agent_name, level)
+        by = f"policy {policy.name!r} v{policy.version}"
         if verdict is Decision.ALLOW:
             return base_evaluate(tool_name, arguments, agent_name)
         if verdict is Decision.REQUIRE_APPROVAL:
@@ -187,12 +229,12 @@ def engine_from_policy(
                 return base_evaluate(tool_name, arguments, agent_name)
             return engine._require_approval(
                 tool_name, arguments, agent_name, risk,
-                f"policy {policy.name!r} v{policy.version} requires approval",
+                f"{by} requires approval (rule {number})",
             )
         return engine._record(
             tool_name, agent_name, level or RiskLevel.UNKNOWN,
             Decision.DENY,
-            f"policy {policy.name!r} v{policy.version} rule matched",
+            f"{by} denies it ({'no rule matched' if number is None else f'rule {number}'})",
         )
 
     engine.evaluate = evaluate_with_policy  # type: ignore[method-assign]

@@ -1,7 +1,7 @@
 # Signal Gating Protocol: Python SDK
 
 [![ci](https://github.com/signalgatingprotocol/python-sdk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/signalgatingprotocol/python-sdk/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.10%E2%80%933.14-black)
+![python](https://img.shields.io/badge/python-3.10%E2%80%933.15-black)
 ![license](https://img.shields.io/badge/license-Apache--2.0-black)
 ![status](https://img.shields.io/badge/status-alpha-black)
 
@@ -72,7 +72,8 @@ signal-gating filter --min-priority 7 --dedup 60 --key service,fingerprint alert
 ```
 
 Admitted lines go to stdout unchanged and the counts to stderr, so it fits in a
-pipe or behind `tail -f`. `--explain` prints a verdict for every line.
+pipe or behind `tail -f`. For a saved log, add `--time-field` so repeats are
+judged by when they happened. `--explain` prints a verdict for every line.
 `signal-gating policy policy.yaml` checks a tool policy file. See the
 [command line reference](docs/reference.md#command-line).
 
@@ -176,7 +177,7 @@ make check         # ruff, strict mypy, every test including the slow ones
 make smoke         # build, install the wheel, run both installed demos
 ```
 
-CI runs the same targets on Python 3.10 through 3.14.
+CI runs the same targets on Python 3.10 through 3.15.
 
 ## License
 

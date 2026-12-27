@@ -56,13 +56,20 @@ first, then dedup.
 | `--min-priority N` | Drop events with a priority below `N`. |
 | `--priority-field NAME` | The field that holds the priority. Default `priority`. |
 | `--dedup SECONDS` | Drop repeats read within `SECONDS` of the first. |
+| `--time-field NAME` | The field that holds the event's time. Use it for a saved log. |
 | `--key FIELD,...` | The fields that make two events the same. Default: all but `id`, `timestamp` and `trace_id`, as in `Gate.deduplicate`. |
 | `--explain` | Print a JSON verdict for every line instead of the admitted events. |
 
-The dedup window counts from when a line is read, not from a time inside the
-event, so a saved log is judged as if it arrived all at once. A line that is not
-a JSON object, or lacks a field a gate needs, is reported, not admitted, and the
-rest are still read.
+A field can be a path into nested objects, such as `labels.severity` or
+`repo.name`. A field whose own name is `labels.severity` wins over the path.
+
+The dedup window counts from when a line is read, so without `--time-field` a
+saved log is judged as if it arrived all at once. The time can be ISO 8601 text
+or Unix seconds or milliseconds. Without a zone it is read as UTC.
+
+A line that is not a JSON object, or lacks a field a gate needs, is not
+admitted. Each kind of problem is reported once, with the first line it happened
+on. `--explain` lists every line.
 
 ```bash
 tail -f alerts.jsonl | signal-gating filter --min-priority 7 --dedup 60 | ./page-on-call
@@ -76,8 +83,10 @@ signal-gating policy policy.yaml
 signal-gating policy policy.yaml delete_account --risk destructive --agent support
 ```
 
-A policy file with an unknown key or risk level is rejected, so a typo cannot
-widen a rule.
+The reason names the rule that decided, counting from 1. A policy file is
+rejected if it has an unknown key or risk level, or a rule that sets none or
+several of `allow`, `deny` and `require_approval`, so a typo cannot widen a rule.
+The error names the file and the rule.
 
 ## Core Primitives
 
@@ -90,6 +99,9 @@ class AlertSignal(Signal):
     message: str
     severity: int = 0
 ```
+
+A field the class does not have, such as `prioirty=9`, is ignored with a warning
+that names it. Set `model_config = {"extra": "forbid"}` to make it an error.
 
 Signals are immutable. Use `evolve()` to create modified copies:
 
@@ -160,6 +172,12 @@ async def handle(signal: TaskSignal):
     result = await process(signal.task)
     await worker.reply(signal, ResultSignal(result=result))
 ```
+
+A handler can be a plain function too. It holds up every other agent while it
+runs, so use `async def` for anything that waits.
+
+An agent with no connections has nobody to emit to. The first time that happens
+is logged as a warning.
 
 **AgentContext**: handlers can receive a context object, eliminating closure boilerplate:
 

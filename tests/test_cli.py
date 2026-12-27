@@ -101,8 +101,8 @@ def test_filter_reports_lines_it_cannot_read_and_carries_on() -> None:
     assert completed.stderr.splitlines() == [
         "line 1: not valid JSON",
         "line 2: not a JSON object",
-        "line 3: no field 'priority'",
-        "line 4: 'priority' is not a whole number",
+        "line 3: no field 'priority'; found level",
+        "line 4: 'priority' is not a whole number: 'high'",
         "5 in, 1 admitted, 4 unreadable",
     ]
 
@@ -128,12 +128,73 @@ def test_filter_survives_an_event_it_cannot_compare(bad: str) -> None:
 
 @pytest.mark.parametrize("flags", ["", "-u"], ids=["buffered", "unbuffered"])
 def test_an_unread_denial_never_looks_like_success(policy: Path, flags: str) -> None:
-    command = f"{sys.executable} {flags} -m signal_gating.cli policy {policy} x | true"
+    command = f"{sys.executable} {flags} -m signal_gating.cli policy {policy} x --risk read | true"
     completed = subprocess.run(
         ["bash", "-c", f"set -o pipefail; {command}"], check=False, capture_output=True, text=True
     )
     assert completed.returncode in (1, 141)  # 1 if the denial was written before the reader left.
     assert completed.stderr == ""
+
+
+def test_filter_reaches_nested_fields() -> None:
+    first = {"labels": {"severity": 9, "service": "checkout"}, "attempt": 1}
+    again = {"labels": {"severity": 9, "service": "checkout"}, "attempt": 2}
+    quiet = {"labels": {"severity": 1, "service": "checkout"}}
+    dotted = {"labels.severity": 8, "labels": {"service": "orders", "severity": 1}}
+
+    completed = run(
+        "filter",
+        *("--min-priority", 7, "--priority-field", "labels.severity"),
+        *("--dedup", 60, "--key", "labels.service"),
+        stdin=lines(first, again, quiet, dotted),
+    )
+
+    assert completed.stdout == lines(first, dotted)  # An exact name wins over a path.
+
+
+def test_filter_judges_a_saved_log_by_its_own_clock() -> None:
+    at = "2026-12-27T07:{}Z".format
+    events = [
+        {"alert": "down", "at": at("00:00")},
+        {"alert": "down", "at": at("00:30")},
+        {"alert": "down", "at": at("02:00")},
+        {"alert": "down", "at": 1798355100000},  # 07:05:00 in milliseconds.
+        {"alert": "down", "at": "yesterday"},
+    ]
+    command = ("filter", "--dedup", 60, "--key", "alert", "--time-field", "at")
+
+    completed = run(*command, stdin=lines(*events))
+    assert completed.stdout == lines(events[0], events[2], events[3])
+    assert "line 5: 'at' is not a time: 'yesterday'" in completed.stderr
+
+    newest_first = run(*command, stdin=lines(*reversed(events[:4])))
+    assert newest_first.stdout == lines(events[3], events[2], events[1])
+
+
+def test_filter_says_a_repeated_problem_once() -> None:
+    completed = run("filter", "--min-priority", 7, stdin=lines(*[{"level": 9}] * 500))
+    assert completed.returncode == 1
+    assert completed.stderr.splitlines() == [
+        "line 1: no field 'priority'; found level",
+        "500 in, 0 admitted, 500 unreadable (--explain lists each one)",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("document", "fix"),
+    [
+        (json.dumps(ALERTS), "jq -c '.[]'"),
+        (json.dumps(ALERTS, indent=2), "jq -c '.[]'"),
+        (json.dumps(ALERTS[0], indent=2), "jq -c ."),
+    ],
+    ids=["array", "indented array", "indented object"],
+)
+def test_filter_says_how_to_split_a_json_document(document: str, fix: str) -> None:
+    completed = run("filter", "--dedup", 60, stdin=document)
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert completed.stderr.splitlines()[0].endswith(f"split it with: {fix}")
+    assert len(completed.stderr.splitlines()) <= 4
 
 
 def test_filter_reads_priority_from_any_field() -> None:
@@ -178,11 +239,22 @@ def test_filter_answers_each_line_of_a_live_stream() -> None:
         (["filter"], "choose a gate"),
         (["filter", "--min-priority", "1", "--key", "service"], "--key needs --dedup"),
         (["filter", "--dedup", "-1"], "window must be >= 0"),
-        (["filter", "--dedup", "60", "missing.jsonl"], "missing.jsonl"),
-        (["policy", "missing.yaml"], "missing.yaml"),
+        (["filter", "--dedup", "nan"], "window must be >= 0"),
+        (["filter", "--dedup", "5m"], "'5m' is not a number of seconds"),
+        (["filter", "--dedup", "60", "--key", "service,"], "'service,' is not a list of fields"),
+        (["filter", "--min-priority", "1", "--time-field", "at"], "--time-field needs --dedup"),
+        (["filter", "--min-prio", "1"], "unrecognized arguments: --min-prio"),
+        (["--verison"], "unrecognized arguments: --verison"),
+        ([], "run your own events through gates"),
+        (
+            ["filter", "--dedup", "60", "missing.jsonl"],
+            "signal-gating: missing.jsonl: No such file or directory\n",
+        ),
+        (["filter", "--dedup", "60", "."], "signal-gating: .: Is a directory\n"),
+        (["policy", "missing.yaml"], "signal-gating: missing.yaml: No such file or directory\n"),
     ],
 )
-def test_mistakes_exit_2_with_one_line(args: list[str], message: str) -> None:
+def test_mistakes_exit_2_and_say_why(args: list[str], message: str) -> None:
     completed = run(*args)
     assert completed.returncode == 2
     assert message in completed.stderr
@@ -219,13 +291,49 @@ def test_policy_prints_what_the_engine_decides(
         (("allow: true", "alow: true"), "rule 1 has unknown keys: alow"),
         (("default: deny", "defualt: deny"), "policy has unknown keys: defualt"),
         (("SEND", "SEDN"), "unknown risk level 'SEDN'"),
+        (("allow: true", 'allow: "yes"'), "rule 1 allow must be true or false, got 'yes'"),
+        (("allow: true", "allow: true\n    deny: true"), "rule 1 sets both allow and deny"),
+        (("    allow: true\n", ""), "rule 1 needs one of allow, deny or require_approval"),
+        (('["read_*"]', "[on]"), "rule 1 tools must be names, got True"),
+        (("default: deny", "version: []"), "policy version must be a whole number, got []"),
+        (("default: deny", "default: [deny"), "line 4, column 17: "),
     ],
 )
 def test_policy_names_a_typo(policy: Path, change: tuple[str, str], message: str) -> None:
     policy.write_text(POLICY.replace(*change))
     completed = run("policy", policy)
     assert completed.returncode == 2
+    assert completed.stderr.startswith(f"signal-gating: {policy}: ")
     assert message in completed.stderr
+    assert len(completed.stderr.splitlines()) == 1
+
+
+@pytest.mark.parametrize("rules", ["5", "{match: {}}"])
+def test_policy_rules_must_be_a_list(policy: Path, rules: str) -> None:
+    policy.write_text(f"rules: {rules}\n")
+    completed = run("policy", policy)
+    assert completed.returncode == 2
+    assert completed.stderr == f"signal-gating: {policy}: policy rules must be a list\n"
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        (["refund_order", "--risk", "send", "--agent", "billing"], "requires approval (rule 2)"),
+        (["delete_account", "--risk", "read"], "denies it (no rule matched)"),
+        (["drop_table", "--risk", "read"], "denies it (rule 3)"),
+    ],
+)
+def test_policy_names_the_rule_that_decided(policy: Path, args: list[str], reason: str) -> None:
+    policy.write_text(POLICY + '  - match: {tools: ["drop_*"]}\n    deny: true\n')
+    assert reason in run("policy", policy, *args).stdout
+
+
+def test_policy_says_how_to_register_an_unknown_tool(policy: Path) -> None:
+    completed = run("policy", policy, "read_file")
+    assert completed.returncode == 1
+    assert completed.stderr == "read_file is not registered here; pass --risk to register it\n"
+    assert run("policy", policy, "read_file", "--risk", "read").stderr == ""
 
 
 def test_a_misspelled_match_no_longer_matches_every_tool() -> None:
