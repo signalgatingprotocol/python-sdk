@@ -8,6 +8,11 @@ documented stable core may still change during the `0.x` series.
 
 ### Fixed
 
+- A tool call blocked by a gate on the target agent, such as
+  `PolicyEngine.as_gate()`, now fails at once with an `AgentError` that names
+  the gate. It used to wait out the full timeout, 30 seconds by default, and
+  raise `TimeoutError`. The cause of a gate error stays in the dead-letter queue
+  and is not sent to the caller.
 - A policy file with an unknown key or risk level is now rejected. A rule with a
   misspelled `match` key, such as `tool` for `tools`, used to match every tool.
 - A gate that raises no longer takes the agent down. The signal was lost with no

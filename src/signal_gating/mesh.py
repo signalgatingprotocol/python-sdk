@@ -1853,7 +1853,8 @@ class Mesh:
             The tool function's return value.
 
         Raises:
-            AgentError: If the tool returns an error.
+            AgentError: If the tool returns an error, or a gate on the target
+                agent blocks the call. A blocked call fails at once.
             asyncio.TimeoutError: If the call exceeds the timeout.
 
         Example::

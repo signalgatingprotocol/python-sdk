@@ -422,6 +422,9 @@ OpenAI-compatible function-tool schemas. It is not an MCP adapter; direct
 `mesh.call_tool()` calls route through the mesh request path and are captured by
 `mesh.record(...)`.
 
+A call that a gate on the target agent blocks, such as `engine.as_gate()`, fails
+at once with an `AgentError` that names the gate. The tool does not run.
+
 `Agent.tool()` accepts both async and synchronous functions. Async tools run on
 the event loop; synchronous tools run in a worker thread so blocking I/O does
 not stall the mesh. Use an async tool for event-loop-bound resources or when

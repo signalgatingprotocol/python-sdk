@@ -1,10 +1,10 @@
 """Tests for the fail-closed policy engine."""
 
-import asyncio
 import json
 
 import pytest
 
+from signal_gating.errors import AgentError
 from signal_gating.security.enforcement import Decision, PolicyEngine
 from signal_gating.security.risk import RiskLevel, ToolRisk
 
@@ -214,7 +214,7 @@ async def test_mesh_tool_approval_uses_call_arguments(recipient, approved):
             )
             assert result == payload
         else:
-            with pytest.raises(asyncio.TimeoutError):
+            with pytest.raises(AgentError, match="blocked by gate 'policy_enforcement'"):
                 await mesh.call_tool(
                     worker, "send_email", to=recipient, payload=payload, timeout=0.05
                 )
@@ -382,7 +382,7 @@ async def test_dry_run_mesh_executes_tools_an_enforcing_policy_would_block():
                     worker, "send_email", to="shadowed", timeout=1
                 ) == "shadowed"
             else:
-                with pytest.raises(asyncio.TimeoutError):
+                with pytest.raises(AgentError, match="blocked by gate 'policy_enforcement'"):
                     await mesh.call_tool(worker, "send_email", to="blocked", timeout=0.05)
 
         assert executed == expected
