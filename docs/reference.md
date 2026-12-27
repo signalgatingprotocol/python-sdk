@@ -1042,6 +1042,4 @@ Follow the [executive operator guide](executive-kernel.md) for owner
 bootstrap, a real local goal, grants, exact approvals, correction,
 pause/restart/resume, inspection, uncertainty resolution and portable export.
 The API is experimental and separate from the stable compatibility core.
-Adaptive policy promotion and federation are not in this release. See
-[delivery status](superpowers/plans/2026-11-07-executive-kernel-status.md)
-for implementation and review coverage.
+Adaptive policy promotion and federation are not in this release.
