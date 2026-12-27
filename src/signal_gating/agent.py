@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from signal_gating._immutable import deep_thaw
 from signal_gating.channel import Channel, PriorityChannel
-from signal_gating.errors import AgentError, ChannelClosed
+from signal_gating.errors import AgentError
 from signal_gating.gate import Gate, _release_caller
 from signal_gating.security.risk import RiskLevel
 from signal_gating.signal import Signal
@@ -349,12 +349,11 @@ class Agent:
         # Signals whose gates released the loop and are still settling
         # (see Gate.debounce). Handlers still run one at a time.
         self._released: set[asyncio.Task[None]] = set()
-        self._release_failure: asyncio.Future[BaseException] | None = None
-        self._receiving: asyncio.Future[Signal] | None = None
         self._dispatch_lock = asyncio.Lock()
         self._processed_count = 0
         self._rejected_count = 0
         self._error_count = 0
+        self._gate_error_count = 0
         self._restart_count = 0
 
         # Agent state: persistent memory across signal processing cycles
@@ -404,8 +403,7 @@ class Agent:
         """True while a signal is mid-processing (popped from the inbox but
         not yet fully handled). Used by drain logic: an empty inbox does not
         mean the agent is idle."""
-        received = self._receiving is not None and self._receiving.done()
-        return self._processing or received or bool(self._released)
+        return self._processing or bool(self._released)
 
     @property
     def healthy(self) -> bool:
@@ -417,7 +415,12 @@ class Agent:
         return True
 
     def health(self) -> dict[str, Any]:
-        """Detailed health status for monitoring and readiness probes."""
+        """Detailed health status for monitoring and readiness probes.
+
+        ``error_rate`` is the share of admitted or unreadable signals whose gate
+        or handler raised. A gate that always raises reports 1.0.
+        """
+        attempts = self._processed_count + self._gate_error_count
         return {
             "name": self.name,
             "healthy": self.healthy,
@@ -427,11 +430,7 @@ class Agent:
             "error_count": self._error_count,
             "dead_letters": self.dead_letters.count,
             "inbox_depth": self.inbox.pending,
-            "error_rate": (
-                self._error_count / self._processed_count
-                if self._processed_count > 0
-                else 0.0
-            ),
+            "error_rate": self._error_count / attempts if attempts else 0.0,
         }
 
     @property
@@ -521,7 +520,7 @@ class Agent:
         return fn
 
     def on_error(self, fn: ErrorHook) -> ErrorHook:
-        """Register a hook called when signal processing fails.
+        """Register a hook called when a gate or handler raises.
 
         Error hooks receive the signal and exception, enabling custom error
         handling like alerting, retry logic, or signal rerouting. Hooks run
@@ -627,20 +626,24 @@ class Agent:
             if current is None:
                 return None
             start = time.monotonic()
-            current = await gate.process(current)
-            elapsed_ms = (time.monotonic() - start) * 1000
-
-            if self._tracer is not None:
-                action = "passed" if current is not None else "rejected"
-                self._tracer.record(
-                    trace_id=signal.trace_id,
-                    signal_id=signal.id,
-                    agent=self.name,
-                    gate=gate.name,
-                    action=action,
-                    duration_ms=elapsed_ms,
-                )
+            try:
+                current = await gate.process(current)
+            except Exception:
+                self._trace(signal, gate.name, "error", start)
+                raise
+            self._trace(signal, gate.name, "rejected" if current is None else "passed", start)
         return current
+
+    def _trace(self, signal: Signal, gate: str, action: str, start: float) -> None:
+        if self._tracer is not None:
+            self._tracer.record(
+                trace_id=signal.trace_id,
+                signal_id=signal.id,
+                agent=self.name,
+                gate=gate,
+                action=action,
+                duration_ms=(time.monotonic() - start) * 1000,
+            )
 
     async def _dispatch(self, signal: Signal) -> None:
         """Dispatch a signal to matching handlers, with middleware."""
@@ -717,7 +720,13 @@ class Agent:
     async def _process(self, signal: Signal) -> None:
         """Gate one signal, then dispatch it if every gate passes it."""
         start = time.monotonic()
-        gated = await self._apply_gates(signal)
+        try:
+            gated = await self._apply_gates(signal)
+        except Exception as e:
+            # Fail closed: the signal is dropped and recorded, never dispatched.
+            self._gate_error_count += 1
+            await self._record_failure(signal, "gate_error", e)
+            return
         if gated is None:
             self._rejected_count += 1
             self.dead_letters.add(signal, "gate_rejected", self.name)
@@ -730,33 +739,26 @@ class Agent:
             try:
                 await self._dispatch(gated)
             except Exception as e:
-                self._error_count += 1
-                self.dead_letters.add(gated, "handler_error", self.name, e)
-                logger.error(
-                    "Handler error in agent '%s': %s", self.name, e, exc_info=True
-                )
-                for hook in self._on_error_hooks:
-                    try:
-                        result = hook(gated, e)
-                        if isawaitable(result):
-                            await result
-                    except Exception as hook_err:
-                        logger.error(
-                            "Agent '%s' on_error hook failed: %s",
-                            self.name, hook_err, exc_info=True,
-                        )
+                await self._record_failure(gated, "handler_error", e)
                 return
 
-        if self._tracer is not None:
-            elapsed_ms = (time.monotonic() - start) * 1000
-            self._tracer.record(
-                trace_id=signal.trace_id,
-                signal_id=signal.id,
-                agent=self.name,
-                gate="dispatch",
-                action="processed",
-                duration_ms=elapsed_ms,
-            )
+        self._trace(signal, "dispatch", "processed", start)
+
+    async def _record_failure(self, signal: Signal, reason: str, error: Exception) -> None:
+        """Dead-letter a signal whose gate or handler raised, then run error hooks."""
+        self._error_count += 1
+        self.dead_letters.add(signal, reason, self.name, error)
+        logger.error("Agent '%s' %s: %s", self.name, reason, error, exc_info=error)
+        for hook in self._on_error_hooks:
+            try:
+                result = hook(signal, error)
+                if isawaitable(result):
+                    await result
+            except Exception as hook_err:
+                logger.error(
+                    "Agent '%s' on_error hook failed: %s",
+                    self.name, hook_err, exc_info=True,
+                )
 
     async def _admit(self, signal: Signal) -> None:
         """Process a signal, but move on early if a gate releases the loop.
@@ -784,68 +786,16 @@ class Agent:
             task.cancel()
             raise
         if task.done():
-            task.result()  # A gate error reaches the supervisor, as before.
+            task.result()
             return
         self._released.add(task)
-        task.add_done_callback(self._settle_released)
-
-    def _settle_released(self, task: asyncio.Task[None]) -> None:
-        self._released.discard(task)
-        if task.cancelled():
-            return
-        error = task.exception()
-        if error is None:
-            return
-        if self._release_failure is not None and not self._release_failure.done():
-            self._release_failure.set_result(error)
-        else:
-            logger.error(
-                "Agent '%s' gate failed after releasing the loop: %s",
-                self.name, error, exc_info=error,
-            )
-
-    async def _receive(self, failure: asyncio.Future[BaseException]) -> Signal:
-        """Receive the next signal, or raise the gate error of a released one.
-
-        A failed gate restarts the agent whether or not it released the loop,
-        so the error has to interrupt an idle inbox too. The interrupted receive
-        carries over to the next run: cancelling it would requeue its signal
-        behind newer ones.
-        """
-        if failure.done():
-            raise failure.result()
-        if self._receiving is None:
-            if not self._released:
-                return await self.inbox.receive()
-            queued = self.inbox.try_receive()
-            if queued is not None:
-                return queued
-            self._receiving = asyncio.ensure_future(self.inbox.receive())
-            # The inbox may close while a failed agent is not listening.
-            self._receiving.add_done_callback(lambda t: t.cancelled() or t.exception())
-        receiving = self._receiving
-        waits: set[asyncio.Future[Any]] = {receiving, failure}
-        try:
-            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
-        except asyncio.CancelledError:
-            receiving.cancel()
-            self._receiving = None
-            raise
-        if failure.done():
-            raise failure.result()
-        self._receiving = None
-        return receiving.result()
+        task.add_done_callback(self._released.discard)
 
     async def _run_loop(self) -> None:
         """Main processing loop."""
         self._running = True
-        failure = self._release_failure = asyncio.get_running_loop().create_future()
         try:
-            while True:
-                try:
-                    signal = await self._receive(failure)
-                except ChannelClosed:
-                    break
+            async for signal in self.inbox:
                 # The signal is out of the inbox but not yet handled; flag it
                 # so drain logic doesn't mistake an empty inbox for idleness.
                 self._processing = True
@@ -873,8 +823,6 @@ class Agent:
             # recurses when a released handler is itself awaiting stop().
             if self._released:
                 await asyncio.wait(self._released)
-            if failure.done():
-                raise failure.result()
         except asyncio.CancelledError:
             for task in tuple(self._released):
                 task.cancel()
@@ -908,7 +856,6 @@ class Agent:
         self._restart_count = 0
         if self.inbox.closed:
             self.inbox = self._make_inbox()
-            self._receiving = None
         self._starting = True
         try:
             for hook in self._on_start_hooks:
@@ -987,7 +934,6 @@ class Agent:
                 # Loop raised; we still consider the agent stopped.
                 pass
             self._task = None
-            self._receiving = None
         for hook in self._on_stop_hooks:
             try:
                 result = hook()

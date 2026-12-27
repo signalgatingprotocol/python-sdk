@@ -153,10 +153,18 @@ class Gate:
         self._factory = _factory
 
     async def process(self, signal: Signal) -> Signal | None:
-        """Process a signal through this gate. Returns None if rejected."""
+        """Process a signal through this gate. Returns None if rejected.
+
+        Raises ``TypeError`` if the gate returns anything but a signal or None.
+        """
         result = self._fn(signal)
         if isawaitable(result):
             result = await result
+        if result is not None and not isinstance(result, Signal):
+            raise TypeError(
+                f"Gate {self.name!r} returned {type(result).__name__}; return the signal "
+                "to pass it or None to drop it. For a yes/no rule, use Gate.filter."
+            )
         return result
 
     def fork(self) -> Gate:

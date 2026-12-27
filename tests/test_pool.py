@@ -1430,20 +1430,20 @@ class TestPoolScaling:
     async def test_mesh_scale_down_stops_worker_during_restart_backoff(self):
         crashed = asyncio.Event()
 
-        def crash_gate(signal: Signal) -> Signal:
+        async def crash(signal: Signal) -> None:
             crashed.set()
             raise RuntimeError("infrastructure failure")
 
         pool = AgentPool(
             "workers",
             size=2,
-            gates=[Gate(crash_gate)],
             max_restarts=1,
             restart_delay=0.2,
         )
         mesh = Mesh()
         mesh.add_pool(pool)
         retiring = pool.workers[-1]
+        retiring._process = crash
         stop_calls = 0
 
         @pool.on_stop
