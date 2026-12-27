@@ -340,3 +340,50 @@ def test_tool_decorator_defaults_unknown():
     spec = agent.get_tool("do_something")
     assert spec is not None
     assert spec.risk is RiskLevel.UNKNOWN
+
+
+async def test_dry_run_gate_never_blocks_and_records_what_it_would_do():
+    """Dry run is shadow mode: every tool call passes, every decision is audited."""
+    from signal_gating.agent import ToolCallSignal
+
+    rejected = []
+    e = _engine(dry_run=True, approver=lambda req: rejected.append(req) or False)
+    e.register("read_file", ToolRisk(RiskLevel.READ, (), 1.0))
+    e.register("send_email", ToolRisk(RiskLevel.SEND, (), 1.0))
+    gate = e.as_gate("worker")
+
+    for tool in ("read_file", "send_email", "delete_db"):
+        signal = ToolCallSignal(tool_name=tool)
+        assert await gate.process(signal) is signal
+
+    assert [r.decision for r in e.records] == [
+        "would_allow", "require_approval", "would_deny",
+    ]
+    assert rejected == []  # approvers are never consulted in a dry run
+
+
+async def test_dry_run_mesh_executes_tools_an_enforcing_policy_would_block():
+    from signal_gating.core import Agent, Mesh
+
+    for dry_run, expected in ((True, ["shadowed"]), (False, [])):
+        engine = _engine(dry_run=dry_run)
+        engine.register("send_email", ToolRisk(RiskLevel.SEND))
+        worker = Agent("worker", gates=[engine.as_gate("worker")])
+        executed = []
+
+        @worker.tool(risk=RiskLevel.SEND)
+        async def send_email(to: str) -> str:
+            executed.append(to)
+            return to
+
+        async with Mesh([worker]) as mesh:
+            if dry_run:
+                assert await mesh.call_tool(
+                    worker, "send_email", to="shadowed", timeout=1
+                ) == "shadowed"
+            else:
+                with pytest.raises(asyncio.TimeoutError):
+                    await mesh.call_tool(worker, "send_email", to="blocked", timeout=0.05)
+
+        assert executed == expected
+        assert engine.records[-1].decision == "require_approval"
